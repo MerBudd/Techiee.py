@@ -151,17 +151,6 @@ class TypingManager:
                 self._last_keep_alive.pop(channel.id, None)
                 if len(self._active_messages.get(channel.id, set())) == 0:
                     self._active_messages.pop(channel.id, None)
-    
-    async def force_stop(self, channel: discord.abc.Messageable, message_id: int):
-        """Force stop typing immediately for a channel, regardless of ref count.
-        
-        Legacy alias for force_stop_immediate.
-        
-        Args:
-            channel: Discord channel to force-stop typing for
-            message_id: ID of the message being processed
-        """
-        await self.force_stop_immediate(channel, message_id)
 
     async def refresh_if_active(self, channel: discord.abc.Messageable):
         """Force a typing API call if typing is supposed to be active.

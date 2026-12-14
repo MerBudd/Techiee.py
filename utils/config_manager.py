@@ -34,12 +34,6 @@ class ConfigManager:
         if key in self.overrides:
             return self.overrides[key]
         
-        # Specially handle get_system_instruction which is a function in config.py
-        if key == "system_instruction_base":
-            # If not overridden, extract a default base from config.py somehow, 
-            # or just rely on a default string.
-            pass
-            
         # Dynamically determine default models as fallbacks if no override exists
         if key == "default_text_model":
             return next(iter(default_config.text_models))

@@ -1,6 +1,6 @@
-discord.py
-aiohttp
-google-genai
+discord.py>=2.7.1
+aiohttp>=3.14
+google-genai>=3.9.0
 python-dotenv
 flask
 pytest

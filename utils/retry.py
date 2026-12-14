@@ -7,6 +7,7 @@ from discord import ui
 
 
 from utils.typing import typing_manager
+from utils.helpers import split_and_send_messages
 
 
 def is_503_error(response_text):
@@ -159,7 +160,7 @@ class RetryView(ui.View):
             await typing_manager.force_stop_immediate(self.original_message.channel, self.original_message.id)
             
             # Send the successful response with tracking
-            sent_messages = await split_and_send_messages_with_tracking(
+            sent_messages = await split_and_send_messages(
                 self.original_message, 
                 response_text, 
                 1900, 
@@ -229,9 +230,10 @@ async def send_response_with_retry(message, response_text, retry_callback, updat
         # Stop typing immediately since we're showing the error and button
         await typing_manager.force_stop_immediate(message.channel, message.id)
         
-        # Send error message with retry button
+        # Send error message with retry button and exact error details
+        details = response_text.replace("❌ Exception:", "").strip() if "❌ Exception:" in response_text else response_text
         error_msg = await message.reply(
-            "❌ The server is overloaded. Please wait and retry.\n\n*A retry button will be available shortly.*",
+            f"❌ The Gemini server returned an overload/unavailable error.\n\n*Details:* `{details}`\n\n*A retry button will be available shortly.*",
             view=view,
             mention_author=True
         )
@@ -244,15 +246,15 @@ async def send_response_with_retry(message, response_text, retry_callback, updat
         
         return True
     else:
-        # Not a 503 error, update history and send normally
-        if update_history_callback:
+        # Not a 503 error, update history only on success (not for error responses)
+        if update_history_callback and not response_text.startswith("❌"):
             await update_history_callback(response_text)
         
         # Stop typing immediately since we're about to send the response
         await typing_manager.force_stop_immediate(message.channel, message.id)
         
         # Send the response and get the sent message(s)
-        sent_messages = await split_and_send_messages_with_tracking(
+        sent_messages = await split_and_send_messages(
             message, response_text, 1900, message.author.id
         )
         
@@ -273,67 +275,6 @@ async def send_response_with_retry(message, response_text, retry_callback, updat
         return True
 
 
-
-async def split_and_send_messages_with_tracking(message, text, max_length, user_id=None):
-    """Split long messages and send them, returning the sent message objects.
-    
-    This is a variant of split_and_send_messages that returns the sent messages
-    for tracking purposes (reaction-based actions).
-    """
-    sent_messages = []
-    
-    if not text:
-        return sent_messages
-    
-    # If text fits in one message, just send it
-    if len(text) <= max_length:
-        sent_msg = await message.reply(text, mention_author=True)
-        sent_messages.append(sent_msg)
-        return sent_messages
-    
-    # Reserve space for indicator " ... [XX/XX]" (max 13 chars) + mention " <@USER_ID>" (max ~25 chars)
-    mention_reserve = 25 if user_id else 0
-    indicator_reserve = 15 + mention_reserve
-    effective_max = max_length - indicator_reserve
-    
-    # Split the text into chunks (simplified for tracking purposes)
-    chunks = []
-    remaining = text
-    
-    while remaining:
-        if len(remaining) <= effective_max:
-            chunks.append(remaining)
-            break
-        
-        # Find a safe cut point (space or newline)
-        cut_pos = effective_max
-        space_pos = remaining.rfind(' ', 0, effective_max)
-        if space_pos > effective_max * 0.3:
-            cut_pos = space_pos + 1
-        
-        chunk = remaining[:cut_pos].rstrip()
-        chunks.append(chunk)
-        remaining = remaining[cut_pos:].lstrip()
-    
-    # Add indicators to each chunk
-    user_mention = f" <@{user_id}>" if user_id else ""
-    total = len(chunks)
-    for i in range(len(chunks)):
-        if i == 0:
-            if total > 1:
-                chunks[i] = f"{chunks[i]}... [{i+1}/{total}]"
-        elif i < total - 1:
-            chunks[i] = f"{chunks[i]}... [{i+1}/{total}]{user_mention}"
-        else:
-            chunks[i] = f"{chunks[i]} [{i+1}/{total}]{user_mention}"
-    
-    # Send the messages and collect them
-    for idx, chunk in enumerate(chunks):
-        if idx == 0:
-            sent_msg = await message.reply(chunk, mention_author=True)
-        else:
-            sent_msg = await message.channel.send(chunk)
-        sent_messages.append(sent_msg)
-    
-    return sent_messages
+# Alias for backward compatibility
+split_and_send_messages_with_tracking = split_and_send_messages
 

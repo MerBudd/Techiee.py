@@ -6,26 +6,48 @@ Features:
 - 🔄 Regenerate response (original author only)
 - Ephemeral rejection message for non-authors
 """
-import discord
-from discord.ext import commands
+import time
 from collections import OrderedDict
 
+import discord
+from discord.ext import commands
 
-# Maximum number of tracked responses (LRU cache behavior)
+
+# Maximum number of tracked responses (LRU). Entries are small (IDs only), so 🗑️ keeps working for a long time.
 MAX_TRACKED_RESPONSES = 1000
+# Regenerate callbacks hold the whole request (history, images, videos), so they are kept far shorter.
+MAX_REGENERATE_CALLBACKS = 100
+REGENERATE_TTL_SECONDS = 60 * 60
 
 
 class ResponseTracker:
-    """Track bot responses with their original message authors and regenerate callbacks."""
-    
-    def __init__(self, max_size=MAX_TRACKED_RESPONSES):
+    """Track bot responses with their original message authors and regenerate callbacks.
+
+    Response info is cheap and kept for MAX_TRACKED_RESPONSES replies. Regenerate callbacks keep the
+    request's media in memory, so only the newest MAX_REGENERATE_CALLBACKS from the last
+    REGENERATE_TTL_SECONDS are kept; older replies can still be deleted but not regenerated.
+    """
+
+    def __init__(self, max_size=MAX_TRACKED_RESPONSES, max_callbacks=MAX_REGENERATE_CALLBACKS, callback_ttl=REGENERATE_TTL_SECONDS):
         self.max_size = max_size
+        self.max_callbacks = max_callbacks
+        self.callback_ttl = callback_ttl
         # {bot_message_id: tracking_info_dict}
         self._responses = OrderedDict()
-    
+        # {bot_message_id: (tracked_at, regenerate_callback)}, oldest first
+        self._callbacks = OrderedDict()
+
+    def _release_old_callbacks(self):
+        cutoff = time.monotonic() - self.callback_ttl
+        while self._callbacks:
+            oldest_id, (tracked_at, _) = next(iter(self._callbacks.items()))
+            if len(self._callbacks) <= self.max_callbacks and tracked_at >= cutoff:
+                break
+            del self._callbacks[oldest_id]
+
     def track(self, bot_message_id: int, author_id: int, original_message, regenerate_callback=None, all_message_ids=None, history_key=None):
         """Track a bot response.
-        
+
         Args:
             bot_message_id: The message ID to track (usually the last split)
             author_id: Discord user ID of the original author
@@ -34,26 +56,33 @@ class ResponseTracker:
             all_message_ids: List of all split message IDs (for multi-message responses)
             history_key: Tuple key for message_history (for updating history on delete/regenerate)
         """
-        # Remove oldest if at capacity
         if len(self._responses) >= self.max_size:
-            self._responses.popitem(last=False)
-        
+            oldest_id, _ = self._responses.popitem(last=False)
+            self._callbacks.pop(oldest_id, None)
+
         self._responses[bot_message_id] = {
             "author_id": author_id,
             "original_message": original_message,
-            "regenerate_callback": regenerate_callback,
             "all_message_ids": all_message_ids or [bot_message_id],
             "history_key": history_key,
         }
+        if regenerate_callback is not None:
+            self._callbacks[bot_message_id] = (time.monotonic(), regenerate_callback)
+        self._release_old_callbacks()
 
-    
     def get(self, bot_message_id: int):
-        """Get tracking info for a bot message."""
-        return self._responses.get(bot_message_id)
-    
+        """Get tracking info for a bot message ("regenerate_callback" is None once it has expired)."""
+        info = self._responses.get(bot_message_id)
+        if info is None:
+            return None
+        self._release_old_callbacks()
+        entry = self._callbacks.get(bot_message_id)
+        return {**info, "regenerate_callback": entry[1] if entry else None}
+
     def remove(self, bot_message_id: int):
         """Remove a tracked response."""
         self._responses.pop(bot_message_id, None)
+        self._callbacks.pop(bot_message_id, None)
 
 
 # Global tracker instance
@@ -126,7 +155,7 @@ class Reactions(commands.Cog):
     
     async def _handle_delete(self, message: discord.Message, tracking_info: dict):
         """Delete the bot's response (all splits) and update history."""
-        from utils.gemini import message_history, pop_last_interaction_id
+        from utils.gemini import message_history
         
         # Get all message IDs for this response (handles split messages)
         all_message_ids = tracking_info.get("all_message_ids", [message.id])
@@ -136,8 +165,7 @@ class Reactions(commands.Cog):
         channel = message.channel
         for msg_id in all_message_ids:
             try:
-                msg = await channel.fetch_message(msg_id)
-                await msg.delete()
+                await channel.get_partial_message(msg_id).delete()
             except (discord.NotFound, discord.Forbidden):
                 pass
         
@@ -153,22 +181,28 @@ class Reactions(commands.Cog):
                     history.pop(i)
                     break
         
-        # Sync interaction_history: pop the last ID for this context
-        if history_key:
-            pop_last_interaction_id(history_key)
-
     
     async def _handle_regenerate(self, message: discord.Message, tracking_info: dict, channel):
         """Regenerate the bot's response (deletes all splits, updates history)."""
-        from utils.gemini import message_history, pop_last_interaction_id
-        from utils.retry import split_and_send_messages_with_tracking
+        from utils.gemini import message_history
+        from utils.helpers import split_and_send_messages
         
         regenerate_callback = tracking_info.get("regenerate_callback")
         original_message = tracking_info.get("original_message")
         all_message_ids = tracking_info.get("all_message_ids", [message.id])
         history_key = tracking_info.get("history_key")
         
-        if not regenerate_callback or not original_message:
+        if not original_message:
+            return
+        if not regenerate_callback:
+            try:
+                await message.remove_reaction(self.REGENERATE_EMOJI, original_message.author)
+                await channel.send(
+                    f"{original_message.author.mention} This reply is too old to regenerate. Send your message again instead.",
+                    delete_after=10.0,
+                )
+            except (discord.NotFound, discord.Forbidden):
+                pass
             return
         
         # Remove the regenerate reaction (show we're processing)
@@ -177,23 +211,25 @@ class Reactions(commands.Cog):
         except (discord.NotFound, discord.Forbidden):
             pass
         
-        # Pop the last interaction ID before regenerating so the new response
-        # continues from the correct parent turn (the one before the deleted response).
-        if history_key:
-            pop_last_interaction_id(history_key)
-        
         try:
             # Show typing indicator while generating
             new_response = None
             async with channel.typing():
                 # Call regenerate callback to get new response
                 new_response = await regenerate_callback()
-            
+
+            # Keep the old answer (and history) if regeneration failed
+            if not new_response or new_response.startswith("❌"):
+                await channel.send(
+                    f"❌ Couldn't regenerate the response: {(new_response or 'empty response')[:300]}",
+                    delete_after=15.0,
+                )
+                return
+
             # Delete all old split messages (AFTER typing ends)
             for msg_id in all_message_ids:
                 try:
-                    msg = await channel.fetch_message(msg_id)
-                    await msg.delete()
+                    await channel.get_partial_message(msg_id).delete()
                 except (discord.NotFound, discord.Forbidden):
                     pass
             
@@ -216,7 +252,7 @@ class Reactions(commands.Cog):
             
             # Send new response (outside typing block to stop indicator)
             from cogs.reactions import add_reaction_buttons
-            sent_messages = await split_and_send_messages_with_tracking(
+            sent_messages = await split_and_send_messages(
                 original_message,
                 new_response,
                 1900,

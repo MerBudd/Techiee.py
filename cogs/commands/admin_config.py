@@ -8,8 +8,8 @@ def is_admin(interaction: discord.Interaction):
     return interaction.user.id in dynamic_config.admin_user_ids
 
 class ModelsModal(ui.Modal, title="Configure Models"):
-    text_model = ui.TextInput(label="Default Text Model (API Name)", required=False, placeholder="gemini-3.1-flash-lite")
-    image_model = ui.TextInput(label="Default Image Model (API Name)", required=False, placeholder="gemini-3.1-flash-image-preview")
+    text_model = ui.TextInput(label="Default Text Model (API Name)", required=False, placeholder="gemini-3.5-flash-lite")
+    image_model = ui.TextInput(label="Default Image Model (API Name)", required=False, placeholder="gemini-nano-banana-3")
     aspect_ratio = ui.TextInput(label="Default Aspect Ratio", placeholder="1:1, 16:9, etc.")
 
     def __init__(self):
@@ -38,28 +38,28 @@ class ModelsModal(ui.Modal, title="Configure Models"):
         await interaction.response.send_message("✅ Models updated successfully.", ephemeral=True)
 
 class AISettingsModal(ui.Modal, title="Configure AI Settings"):
-    temp = ui.TextInput(label="Temperature")
-    top_p = ui.TextInput(label="Top P")
     tokens = ui.TextInput(label="Max Output Tokens")
     history = ui.TextInput(label="Max Message History")
+    media_history = ui.TextInput(label="Max Media History TTL (messages)")
 
     def __init__(self):
         super().__init__()
         gen_cfg = dynamic_config.generation_config
-        self.temp.default = str(gen_cfg.get("temperature", 1.0))
-        self.top_p.default = str(gen_cfg.get("top_p", 0.95))
-        self.tokens.default = str(gen_cfg.get("max_output_tokens", 8192))
+        self.tokens.default = str(gen_cfg.get("max_output_tokens", 65536))
         self.history.default = str(dynamic_config.max_history)
+        self.media_history.default = str(dynamic_config.max_media_history)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
             gen_cfg = dynamic_config.generation_config.copy()
-            gen_cfg["temperature"] = float(self.temp.value)
-            gen_cfg["top_p"] = float(self.top_p.value)
-            gen_cfg["max_output_tokens"] = int(self.tokens.value)
+            # temperature/top_p are deprecated for current Gemini models (ignored now, rejected later)
+            gen_cfg.pop("temperature", None)
+            gen_cfg.pop("top_p", None)
+            gen_cfg["max_output_tokens"] = max(1, min(65536, int(self.tokens.value)))
             
             dynamic_config.set("generation_config", gen_cfg)
             dynamic_config.set("max_history", int(self.history.value))
+            dynamic_config.set("max_media_history", int(self.media_history.value))
             await interaction.response.send_message("✅ AI Settings updated successfully.", ephemeral=True)
         except ValueError:
             await interaction.response.send_message("❌ Invalid format. Please use numbers only.", ephemeral=True)
@@ -126,8 +126,7 @@ class AdminConfigView(ui.View):
 
     @ui.button(label="Reset All Config", style=discord.ButtonStyle.danger, emoji="🔄", row=1)
     async def btn_reset(self, interaction: discord.Interaction, button: ui.Button):
-        dynamic_config.overrides.clear()
-        dynamic_config.save()
+        dynamic_config.reset()
         await interaction.response.send_message("🔄 All dynamic configuration overrides have been reset to defaults.", ephemeral=True)
 
 
@@ -149,7 +148,7 @@ class AdminConfig(commands.Cog):
             color=discord.Color.red()
         )
         embed.add_field(name="Models", value="Change text and image generation models.", inline=True)
-        embed.add_field(name="AI Settings", value="Change temperature, tokens, and history.", inline=True)
+        embed.add_field(name="AI Settings", value="Change max output tokens and history.", inline=True)
         embed.add_field(name="Prompts", value="Modify the system prompt and default responses.", inline=True)
 
         view = AdminConfigView()

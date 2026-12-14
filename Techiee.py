@@ -17,7 +17,6 @@ keep_alive()
 # --- Discord Bot Setup ---
 
 defaultIntents = discord.Intents.all()
-defaultIntents.message_content = True
 
 bot = commands.Bot(
     command_prefix="!",
@@ -35,9 +34,7 @@ COGS = [
     "cogs.error_handler",
     # Processors - content type handlers
     "cogs.processors.text",
-    "cogs.processors.images",
-    "cogs.processors.videos",
-    "cogs.processors.files",
+    "cogs.processors.attachments",
     "cogs.processors.youtube",
     "cogs.processors.websites",
     # Router - message dispatcher (must load after processors)

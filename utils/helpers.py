@@ -1,7 +1,62 @@
 """
 Utility functions for message handling and URL processing.
 """
+import asyncio
 import re
+from urllib.parse import urlparse
+
+
+# --- Pre-compiled Regular Expression Patterns ---
+CUSTOM_EMOJI_PATTERN = re.compile(r'<(a?):(\w+):(\d+)>')
+ANIMATED_EMOJI_CLEAN_PATTERN = re.compile(r'<a:(\w+):\d+>')
+STATIC_EMOJI_CLEAN_PATTERN = re.compile(r'<:(\w+):\d+>')
+
+URL_REGEX = re.compile(
+    r'(?:(?:https?|ftp)://)?'
+    r'(?:\S+(?::\S*)?@)?'
+    r'(?:'
+    r'(?!(?:10|127)(?:\.\d{1,3}){3})'
+    r'(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})'
+    r'(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})'
+    r'(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])'
+    r'(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}'
+    r'(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))'
+    r'|'
+    r'(?:www.)?'
+    r'(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+'
+    r'(?:\.(?:[a-z\u00a1-\uffff]{2,}))+'
+    r'(?:\.(?:[a-z\u00a1-\uffff]{2,})+)*'
+    r')'
+    r'(?::\d{2,5})?'
+    r'(?:[/?#]\S*)?',
+    re.IGNORECASE
+)
+
+YOUTUBE_REGEX = re.compile(
+    r'^(https?://)?([a-zA-Z0-9_-]+\.)?(youtube|youtu|youtube-nocookie)\.(com|be)/'
+    r'(watch\?.*?v=|embed/|v/|shorts/|live/|user/|.+\?v=)?([a-zA-Z0-9_-]{5,})',
+    re.IGNORECASE
+)
+
+# LaTeX Pre-compiled Patterns
+LATEX_FRAC_PATTERN = re.compile(r'\\frac\{([^{}]+)\}\{([^{}]+)\}')
+LATEX_SQRT_PATTERN = re.compile(r'\\sqrt\{([^{}]+)\}')
+LATEX_NTHROOT_PATTERN = re.compile(r'\\sqrt\[([^\]]+)\]\{([^{}]+)\}')
+LATEX_SUPERSCRIPT_PATTERN = re.compile(r'\^\{([^{}]+)\}|\^([0-9n+-])')
+LATEX_SUBSCRIPT_PATTERN = re.compile(r'_\{([^{}]+)\}|_([0-9a-z])')
+LATEX_TEXT_PATTERN = re.compile(r'\\text\{([^{}]+)\}')
+LATEX_MATHRM_PATTERN = re.compile(r'\\mathrm\{([^{}]+)\}')
+LATEX_MATHBF_PATTERN = re.compile(r'\\mathbf\{([^{}]+)\}')
+LATEX_DISPLAY_MATH_PATTERN = re.compile(r'\$\$([^\$]+)\$\$')
+# Inline math must hug its delimiters ("$x^2$", not "$5 and $") and the closing "$" must not be
+# followed by a digit, so currency like "$5 and $10" is left alone.
+LATEX_INLINE_MATH_PATTERN = re.compile(r'(?<!\$)\$(?!\s)([^\$\n]+?)(?<!\s)\$(?![\d\$])')
+
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.bmp', '.heic', '.svg')
+
+# Hosts whose pages are GIFs/images (their media arrives through Discord embeds) and Discord's own hosts.
+GIF_PLATFORM_DOMAINS = ("tenor.com", "giphy.com", "klipy.com", "gfycat.com", "imgur.com")
+DISCORD_DOMAINS = ("cdn.discordapp.com", "media.discordapp.net", "discordapp.net", "discordapp.com", "discord.com")
 
 
 def extract_custom_emojis(text):
@@ -14,8 +69,7 @@ def extract_custom_emojis(text):
     """
     if not text:
         return []
-    pattern = r'<(a?):(\w+):(\d+)>'
-    matches = re.findall(pattern, text)
+    matches = CUSTOM_EMOJI_PATTERN.findall(text)
     return [(name, emoji_id, animated == 'a') for animated, name, emoji_id in matches]
 
 
@@ -47,14 +101,18 @@ async def split_and_send_messages(message, text, max_length, user_id=None):
         text: The text content to send
         max_length: Maximum length per message
         user_id: Optional user ID to mention in continuation messages
+        
+    Returns:
+        List of sent discord.Message objects
     """
+    sent_messages = []
     if not text:
-        return
+        return sent_messages
     
     # If text fits in one message, just send it
     if len(text) <= max_length:
-        await message.reply(text, mention_author=True)
-        return
+        sent_msg = await message.reply(text, mention_author=True)
+        return [sent_msg]
     
     # Reserve space for indicator " ... [XX/XX]" (max 13 chars) + mention " <@USER_ID>" (max ~25 chars)
     mention_reserve = 25 if user_id else 0
@@ -177,12 +235,14 @@ async def split_and_send_messages(message, text, max_length, user_id=None):
             # Last message - just add "[m/n]" without dots, but with user mention
             chunks[i] = f"{chunks[i]} [{i+1}/{total}]{user_mention}"
     
-    # Send the messages
+    # Send the messages and return sent message objects
     for idx, chunk in enumerate(chunks):
         if idx == 0:
-            await message.reply(chunk, mention_author=True)
+            sent_msg = await message.reply(chunk, mention_author=True)
         else:
-            await message.channel.send(chunk)
+            sent_msg = await message.channel.send(chunk)
+        sent_messages.append(sent_msg)
+    return sent_messages
 
 
 def clean_discord_message(input_string):
@@ -193,51 +253,129 @@ def clean_discord_message(input_string):
     - Unicode emojis are left untouched
     - Mentions and timestamps are kept intact to provide context to the bot
     """
-    # Preserve custom emojis (static and animated)
-    # Animated: <a:name:id> → [Animated Emoji: name]
-    cleaned = re.sub(r'<a:(\w+):\d+>', r'[Animated Emoji: \1]', input_string)
-    # Static: <:name:id> → [Emoji: name]
-    cleaned = re.sub(r'<:(\w+):\d+>', r'[Emoji: \1]', cleaned)
-    
+    cleaned = ANIMATED_EMOJI_CLEAN_PATTERN.sub(r'[Animated Emoji: \1]', input_string)
+    cleaned = STATIC_EMOJI_CLEAN_PATTERN.sub(r'[Emoji: \1]', cleaned)
     return cleaned.strip()
 
 
 def extract_url(string):
     """Extract URL from a string."""
-    url_regex = re.compile(
-        r'(?:(?:https?|ftp)://)?'
-        r'(?:\S+(?::\S*)?@)?'
-        r'(?:'
-        r'(?!(?:10|127)(?:\.\d{1,3}){3})'
-        r'(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})'
-        r'(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})'
-        r'(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])'
-        r'(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}'
-        r'(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))'
-        r'|'
-        r'(?:www.)?'
-        r'(?:[a-z\u00a1-\uffff0-9]-?)*[a-z\u00a1-\uffff0-9]+'
-        r'(?:\.(?:[a-z\u00a1-\uffff]{2,}))+'
-        r'(?:\.(?:[a-z\u00a1-\uffff]{2,})+)*'
-        r')'
-        r'(?::\d{2,5})?'
-        r'(?:[/?#]\S*)?',
-        re.IGNORECASE
-    )
-    match = re.search(url_regex, string)
+    match = URL_REGEX.search(string)
     return match.group(0) if match else None
 
 
 def is_youtube_url(url):
     """Check if URL is a YouTube URL."""
-    if url is None:
+    if not url or not isinstance(url, str):
         return False
-    youtube_regex = (
-        r'(https?://)?(www\.)?'
-        r'(youtube|youtu|youtube-nocookie)\.(com|be)/'
-        r'(watch\?v=|embed/|v/|.+\?v=)?([^&=%\?]{11})'
-    )
-    return re.match(youtube_regex, url) is not None
+    return YOUTUBE_REGEX.match(url.strip()) is not None
+
+
+# Greek letters and math symbol lookup tables for LaTeX conversion
+_GREEK_LOWER = {
+    r'\\alpha': 'α', r'\\beta': 'β', r'\\gamma': 'γ', r'\\delta': 'δ',
+    r'\\epsilon': 'ε', r'\\zeta': 'ζ', r'\\eta': 'η', r'\\theta': 'θ',
+    r'\\iota': 'ι', r'\\kappa': 'κ', r'\\lambda': 'λ', r'\\mu': 'μ',
+    r'\\nu': 'ν', r'\\xi': 'ξ', r'\\pi': 'π', r'\\rho': 'ρ',
+    r'\\sigma': 'σ', r'\\tau': 'τ', r'\\upsilon': 'υ', r'\\phi': 'φ',
+    r'\\chi': 'χ', r'\\psi': 'ψ', r'\\omega': 'ω',
+}
+
+_GREEK_UPPER = {
+    r'\\Alpha': 'Α', r'\\Beta': 'Β', r'\\Gamma': 'Γ', r'\\Delta': 'Δ',
+    r'\\Epsilon': 'Ε', r'\\Zeta': 'Ζ', r'\\Eta': 'Η', r'\\Theta': 'Θ',
+    r'\\Iota': 'Ι', r'\\Kappa': 'Κ', r'\\Lambda': 'Λ', r'\\Mu': 'Μ',
+    r'\\Nu': 'Ν', r'\\Xi': 'Ξ', r'\\Pi': 'Π', r'\\Rho': 'Ρ',
+    r'\\Sigma': 'Σ', r'\\Tau': 'Τ', r'\\Upsilon': 'Υ', r'\\Phi': 'Φ',
+    r'\\Chi': 'Χ', r'\\Psi': 'Ψ', r'\\Omega': 'Ω',
+}
+
+_MATH_SYMBOLS = {
+    r'\\times': '×', r'\\div': '÷', r'\\pm': '±', r'\\mp': '∓',
+    r'\\cdot': '·', r'\\ast': '∗', r'\\star': '★',
+    r'\\leq': '≤', r'\\geq': '≥', r'\\neq': '≠', r'\\approx': '≈',
+    r'\\equiv': '≡', r'\\sim': '∼', r'\\propto': '∝',
+    r'\\infty': '∞', r'\\partial': '∂', r'\\nabla': '∇',
+    r'\\sum': '∑', r'\\prod': '∏', r'\\int': '∫',
+    r'\\forall': '∀', r'\\exists': '∃', r'\\in': '∈', r'\\notin': '∉',
+    r'\\subset': '⊂', r'\\supset': '⊃', r'\\subseteq': '⊆', r'\\supseteq': '⊇',
+    r'\\cup': '∪', r'\\cap': '∩', r'\\emptyset': '∅',
+    r'\\rightarrow': '→', r'\\leftarrow': '←', r'\\leftrightarrow': '↔',
+    r'\\Rightarrow': '⇒', r'\\Leftarrow': '⇐', r'\\Leftrightarrow': '⇔',
+    r'\\to': '→', r'\\gets': '←',
+    r'\\angle': '∠', r'\\degree': '°', r'\\circ': '°',
+    r'\\perp': '⊥', r'\\parallel': '∥',
+    r'\\ldots': '…', r'\\cdots': '⋯', r'\\vdots': '⋮',
+    r'\\therefore': '∴', r'\\because': '∵',
+    r'\\left|': '|', r'\\right|': '|',
+    r'\\left(': '(', r'\\right)': ')',
+    r'\\left[': '[', r'\\right]': ']',
+    r'\\left\\{': '{', r'\\right\\}': '}',
+    r'\\{': '{', r'\\}': '}',
+    r'\\quad': '  ', r'\\qquad': '    ', r'\\ ': ' ',
+}
+
+_SUPERSCRIPT_MAP = {
+    '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+    '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+    '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
+    'n': 'ⁿ', 'i': 'ⁱ',
+}
+
+_SUBSCRIPT_MAP = {
+    '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+    '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
+    '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
+    'a': 'ₐ', 'e': 'ₑ', 'o': 'ₒ', 'x': 'ₓ',
+    'i': 'ᵢ', 'j': 'ⱼ', 'n': 'ₙ', 'r': 'ᵣ', 'u': 'ᵤ', 'v': 'ᵥ',
+}
+
+_ALL_GREEK_LETTERS = {**_GREEK_LOWER, **_GREEK_UPPER}
+
+
+def _convert_latex_content(latex_text):
+    """Convert LaTeX notation within a math block to Unicode."""
+    result = latex_text
+    
+    # Replace Greek letters
+    for latex, unicode_char in _ALL_GREEK_LETTERS.items():
+        result = re.sub(latex, unicode_char, result)
+    
+    # Replace math symbols
+    for latex, unicode_char in _MATH_SYMBOLS.items():
+        result = re.sub(re.escape(latex.replace('\\\\', '\\')), unicode_char, result)
+    
+    # Handle fractions: \frac{a}{b} -> a/b
+    result = LATEX_FRAC_PATTERN.sub(r'(\1)/(\2)', result)
+    
+    # Handle square roots: \sqrt{x} -> √(x)
+    result = LATEX_SQRT_PATTERN.sub(r'√(\1)', result)
+    
+    # Handle nth roots: \sqrt[n]{x} -> ⁿ√(x)
+    def nthroot_replace(m):
+        n, x = m.group(1), m.group(2)
+        n_super = ''.join(_SUPERSCRIPT_MAP.get(c, c) for c in n)
+        return f'{n_super}√({x})'
+    result = LATEX_NTHROOT_PATTERN.sub(nthroot_replace, result)
+    
+    # Handle superscripts: ^{xyz} or ^x -> superscript
+    def superscript_replace(m):
+        content = m.group(1) or m.group(2)
+        return ''.join(_SUPERSCRIPT_MAP.get(c, c) for c in content)
+    result = LATEX_SUPERSCRIPT_PATTERN.sub(superscript_replace, result)
+    
+    # Handle subscripts: _{xyz} or _x -> subscript
+    def subscript_replace(m):
+        content = m.group(1) or m.group(2)
+        return ''.join(_SUBSCRIPT_MAP.get(c, c) for c in content)
+    result = LATEX_SUBSCRIPT_PATTERN.sub(subscript_replace, result)
+    
+    # Handle text in math mode: \text{...} -> just the text
+    result = LATEX_TEXT_PATTERN.sub(r'\1', result)
+    result = LATEX_MATHRM_PATTERN.sub(r'\1', result)
+    result = LATEX_MATHBF_PATTERN.sub(r'\1', result)
+    
+    return result
 
 
 def convert_latex_to_discord(text):
@@ -252,138 +390,24 @@ def convert_latex_to_discord(text):
     Returns:
         Text with LaTeX inside delimiters converted to Unicode
     """
-    if not text:
+    if not text or '$' not in text:
         return text
-    
-    # Greek letters (lowercase)
-    greek_lower = {
-        r'\\alpha': 'α', r'\\beta': 'β', r'\\gamma': 'γ', r'\\delta': 'δ',
-        r'\\epsilon': 'ε', r'\\zeta': 'ζ', r'\\eta': 'η', r'\\theta': 'θ',
-        r'\\iota': 'ι', r'\\kappa': 'κ', r'\\lambda': 'λ', r'\\mu': 'μ',
-        r'\\nu': 'ν', r'\\xi': 'ξ', r'\\pi': 'π', r'\\rho': 'ρ',
-        r'\\sigma': 'σ', r'\\tau': 'τ', r'\\upsilon': 'υ', r'\\phi': 'φ',
-        r'\\chi': 'χ', r'\\psi': 'ψ', r'\\omega': 'ω',
-    }
-    
-    # Greek letters (uppercase)
-    greek_upper = {
-        r'\\Alpha': 'Α', r'\\Beta': 'Β', r'\\Gamma': 'Γ', r'\\Delta': 'Δ',
-        r'\\Epsilon': 'Ε', r'\\Zeta': 'Ζ', r'\\Eta': 'Η', r'\\Theta': 'Θ',
-        r'\\Iota': 'Ι', r'\\Kappa': 'Κ', r'\\Lambda': 'Λ', r'\\Mu': 'Μ',
-        r'\\Nu': 'Ν', r'\\Xi': 'Ξ', r'\\Pi': 'Π', r'\\Rho': 'Ρ',
-        r'\\Sigma': 'Σ', r'\\Tau': 'Τ', r'\\Upsilon': 'Υ', r'\\Phi': 'Φ',
-        r'\\Chi': 'Χ', r'\\Psi': 'Ψ', r'\\Omega': 'Ω',
-    }
-    
-    # Common math symbols
-    math_symbols = {
-        r'\\times': '×', r'\\div': '÷', r'\\pm': '±', r'\\mp': '∓',
-        r'\\cdot': '·', r'\\ast': '∗', r'\\star': '★',
-        r'\\leq': '≤', r'\\geq': '≥', r'\\neq': '≠', r'\\approx': '≈',
-        r'\\equiv': '≡', r'\\sim': '∼', r'\\propto': '∝',
-        r'\\infty': '∞', r'\\partial': '∂', r'\\nabla': '∇',
-        r'\\sum': '∑', r'\\prod': '∏', r'\\int': '∫',
-        r'\\forall': '∀', r'\\exists': '∃', r'\\in': '∈', r'\\notin': '∉',
-        r'\\subset': '⊂', r'\\supset': '⊃', r'\\subseteq': '⊆', r'\\supseteq': '⊇',
-        r'\\cup': '∪', r'\\cap': '∩', r'\\emptyset': '∅',
-        r'\\rightarrow': '→', r'\\leftarrow': '←', r'\\leftrightarrow': '↔',
-        r'\\Rightarrow': '⇒', r'\\Leftarrow': '⇐', r'\\Leftrightarrow': '⇔',
-        r'\\to': '→', r'\\gets': '←',
-        r'\\angle': '∠', r'\\degree': '°', r'\\circ': '°',
-        r'\\perp': '⊥', r'\\parallel': '∥',
-        r'\\ldots': '…', r'\\cdots': '⋯', r'\\vdots': '⋮',
-        r'\\therefore': '∴', r'\\because': '∵',
-        r'\\left|': '|', r'\\right|': '|',
-        r'\\left(': '(', r'\\right)': ')',
-        r'\\left[': '[', r'\\right]': ']',
-        r'\\left\\{': '{', r'\\right\\}': '}',
-        r'\\{': '{', r'\\}': '}',
-        r'\\quad': '  ', r'\\qquad': '    ', r'\\ ': ' ',
-    }
-    
-    # Superscript digits mapping
-    superscript_map = {
-        '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
-        '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-        '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
-        'n': 'ⁿ', 'i': 'ⁱ',
-    }
-    
-    # Subscript digits mapping
-    subscript_map = {
-        '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
-        '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-        '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
-        'a': 'ₐ', 'e': 'ₑ', 'o': 'ₒ', 'x': 'ₓ',
-        'i': 'ᵢ', 'j': 'ⱼ', 'n': 'ₙ', 'r': 'ᵣ', 'u': 'ᵤ', 'v': 'ᵥ',
-    }
-    
-    def convert_latex_content(latex_text):
-        """Convert LaTeX notation within a math block to Unicode."""
-        result = latex_text
-        
-        # Replace Greek letters
-        for latex, unicode_char in {**greek_lower, **greek_upper}.items():
-            result = re.sub(latex, unicode_char, result)
-        
-        # Replace math symbols
-        for latex, unicode_char in math_symbols.items():
-            result = re.sub(re.escape(latex.replace('\\\\', '\\')), unicode_char, result)
-        
-        # Handle fractions: \frac{a}{b} -> a/b
-        frac_pattern = r'\\frac\{([^{}]+)\}\{([^{}]+)\}'
-        result = re.sub(frac_pattern, r'(\1)/(\2)', result)
-        
-        # Handle square roots: \sqrt{x} -> √(x)
-        sqrt_pattern = r'\\sqrt\{([^{}]+)\}'
-        result = re.sub(sqrt_pattern, r'√(\1)', result)
-        
-        # Handle nth roots: \sqrt[n]{x} -> ⁿ√(x)
-        nthroot_pattern = r'\\sqrt\[([^\]]+)\]\{([^{}]+)\}'
-        def nthroot_replace(m):
-            n, x = m.group(1), m.group(2)
-            n_super = ''.join(superscript_map.get(c, c) for c in n)
-            return f'{n_super}√({x})'
-        result = re.sub(nthroot_pattern, nthroot_replace, result)
-        
-        # Handle superscripts: ^{xyz} or ^x -> superscript
-        def superscript_replace(m):
-            content = m.group(1) or m.group(2)
-            return ''.join(superscript_map.get(c, c) for c in content)
-        result = re.sub(r'\^\{([^{}]+)\}|\^([0-9n+-])', superscript_replace, result)
-        
-        # Handle subscripts: _{xyz} or _x -> subscript
-        def subscript_replace(m):
-            content = m.group(1) or m.group(2)
-            return ''.join(subscript_map.get(c, c) for c in content)
-        result = re.sub(r'_\{([^{}]+)\}|_([0-9a-z])', subscript_replace, result)
-        
-        # Handle text in math mode: \text{...} -> just the text
-        result = re.sub(r'\\text\{([^{}]+)\}', r'\1', result)
-        result = re.sub(r'\\mathrm\{([^{}]+)\}', r'\1', result)
-        result = re.sub(r'\\mathbf\{([^{}]+)\}', r'\1', result)
-        
-        return result
-    
-    # Check if there are any LaTeX delimiters in the text
-    if '$' not in text:
-        return text  # No LaTeX to convert
     
     result = text
     
     # Process display math first ($$...$$) - wrap in code block
     def replace_display_math(match):
         content = match.group(1)
-        converted = convert_latex_content(content)
+        converted = _convert_latex_content(content)
         return f'```\n{converted}\n```'
-    result = re.sub(r'\$\$([^\$]+)\$\$', replace_display_math, result)
+    result = LATEX_DISPLAY_MATH_PATTERN.sub(replace_display_math, result)
     
     # Process inline math ($...$) - wrap in inline code
     def replace_inline_math(match):
         content = match.group(1)
-        converted = convert_latex_content(content)
+        converted = _convert_latex_content(content)
         return f'`{converted}`'
-    result = re.sub(r'\$([^\$]+)\$', replace_inline_math, result)
+    result = LATEX_INLINE_MATH_PATTERN.sub(replace_inline_math, result)
     
     return result
 
@@ -410,3 +434,170 @@ def log_new_message(message_type, message, text):
         
     print(f"New {message_type} Message FROM: {message.author.name} ({origin}) : {log_text}", flush=True)
 
+
+DEFAULT_HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,image/svg+xml,video/mp4,video/*,image/*,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://discord.com/",
+}
+
+def is_image_url(url: str) -> bool:
+    """Check if a URL points to an image or GIF media based on path extension or common image/GIF platforms."""
+    if not url:
+        return False
+    parsed = urlparse(url.lower())
+    path = parsed.path
+    if any(path.endswith(ext) for ext in IMAGE_EXTENSIONS):
+        return True
+    if any(domain in parsed.netloc for domain in DISCORD_DOMAINS):
+        if any(ext in path for ext in IMAGE_EXTENSIONS) or any(f'format={ext.strip(".")}' in url.lower() for ext in IMAGE_EXTENSIONS):
+            return True
+    return any(domain in parsed.netloc for domain in GIF_PLATFORM_DOMAINS)
+
+
+
+
+_MESSAGE_URL_PATTERN = re.compile(r'https?://[^\s<>"]+')
+# Every label extract_media_parts_and_embed_text writes for a piece of media.
+MEDIA_LABEL_PATTERN = re.compile(r'^\[(Sticker: .*|GIF from .*|Custom Emoji: .*|Image Link: .*|.* Image)\]$')
+
+
+def _embed_media_candidates(embed):
+    """Media URLs for an embed, best first (video stream before still image before thumbnail)."""
+    candidates = []
+    for media in (embed.video, embed.image, embed.thumbnail):
+        if media:
+            for attr in ("proxy_url", "url"):
+                value = getattr(media, attr, None)
+                if value:
+                    candidates.append(str(value))
+    if embed.url and is_image_url(str(embed.url)):
+        candidates.append(str(embed.url))
+    return list(dict.fromkeys(candidates))
+
+
+def _embed_provider_label(embed, embed_url):
+    if embed.provider and embed.provider.name:
+        return embed.provider.name
+    if any(d in embed_url for d in DISCORD_DOMAINS):
+        return "Discord"
+    for key, name in (("klipy", "Klipy"), ("tenor", "Tenor"), ("giphy", "Giphy")):
+        if key in embed_url:
+            return name
+    return "GIF"
+
+
+def _is_media_embed(embed, provider_name, embed_url):
+    if is_youtube_url(embed_url):
+        return False  # Gemini reads YouTube links natively; keep the embed as text (title/description)
+    return (
+        embed.type in ("gifv", "video", "image")
+        or provider_name in ("tenor", "giphy", "klipy", "imgur", "gfycat", "discord")
+        or any(d in embed_url for d in GIF_PLATFORM_DOMAINS + DISCORD_DOMAINS)
+        or embed.video is not None
+        or embed.image is not None
+        or (embed.thumbnail is not None and is_image_url(str(getattr(embed.thumbnail, 'url', ''))))
+        or is_image_url(embed_url)
+    )
+
+
+def _format_rich_embed(embed):
+    lines = []
+    if embed.title:
+        lines.append(f"Title: {embed.title}")
+    if embed.author and embed.author.name:
+        lines.append(f"Author: {embed.author.name}")
+    if embed.description:
+        lines.append(f"Description: {embed.description}")
+    for field in embed.fields or []:
+        lines.append(f"{field.name}: {field.value}")
+    if embed.footer and embed.footer.text:
+        lines.append(f"Footer: {embed.footer.text}")
+    if embed.url:
+        lines.append(f"URL: {embed.url}")
+    return "[Embed]\n" + "\n".join(lines) + "\n[/Embed]" if lines else None
+
+
+async def _download_media_parts(session, urls, fallback_mime):
+    """Try each URL in turn; return Gemini Parts for the first one that yields supported media."""
+    from utils.gemini import detect_mime_type, download_bytes, is_supported_media_mime, media_to_parts
+
+    from utils.gemini import EXTRA_MEDIA_MAX_BYTES, EXTRA_MEDIA_TIMEOUT
+
+    for url in urls:
+        data, content_type = await download_bytes(session, url, max_bytes=EXTRA_MEDIA_MAX_BYTES, timeout=EXTRA_MEDIA_TIMEOUT)
+        if not data:
+            continue
+        mime = detect_mime_type(content_type, url, fallback=fallback_mime)
+        if not is_supported_media_mime(mime):
+            print(f"⚠️ Skipping non-media response ({mime}) from {url}", flush=True)
+            continue
+        parts = await media_to_parts(data, mime)
+        if parts:
+            return parts
+    return []
+
+
+async def extract_media_parts_and_embed_text(message, session):
+    """Extract enriched text (embeds, stickers, emojis, image links) and media Part objects from a Discord message.
+
+    Downloads GIFs (Tenor, Klipy, Giphy, Discord CDN), custom emojis and direct image/media links,
+    concurrently. Stickers are appended as text labels; standard Unicode emojis are already in the
+    message text, which Gemini reads natively.
+
+    Returns:
+        Tuple of (enriched_text_addition: str, media_parts: list[Part])
+    """
+    from google.genai.types import Part
+
+    async def text_only(label):
+        return label, []
+
+    async def media(label, urls, fallback_mime):
+        """Media is named in text only when it was actually attached."""
+        parts = await _download_media_parts(session, urls, fallback_mime)
+        return (label if parts else None), parts
+
+    async def custom_emoji(label, url, fallback_mime):
+        """Custom emojis are always named; the image follows its own label."""
+        parts = await _download_media_parts(session, [url], fallback_mime)
+        return label, ([Part(text=label)] + parts if parts else [])
+
+    jobs = [text_only(f"[Sticker: {getattr(sticker, 'name', 'Sticker')}]") for sticker in getattr(message, 'stickers', None) or []]
+
+    for embed in getattr(message, 'embeds', None) or []:
+        provider_name = embed.provider.name.lower() if embed.provider and embed.provider.name else ""
+        embed_url = str(embed.url).lower() if embed.url else ""
+        if _is_media_embed(embed, provider_name, embed_url):
+            candidates = _embed_media_candidates(embed)
+            is_gif = embed.type == "gifv" or "gif" in embed_url or any(".gif" in c.lower() for c in candidates)
+            provider = _embed_provider_label(embed, embed_url)
+            label = f"[GIF from {provider}]" if is_gif else f"[{provider} Image]"
+            jobs.append(media(label, candidates, "image/gif" if is_gif else "video/mp4"))
+        else:
+            formatted = _format_rich_embed(embed)
+            if formatted:
+                jobs.append(text_only(formatted))
+
+    raw_content = getattr(message, 'content', '') or ''
+
+    for name, emoji_id, animated in extract_custom_emojis(raw_content):
+        jobs.append(custom_emoji(f"[Custom Emoji: {name}]", get_emoji_cdn_url(emoji_id, animated), "image/gif" if animated else "image/png"))
+
+    # Direct image/media links. GIF-platform pages are skipped (except imgur): their media arrives through embeds.
+    skipped_pages = tuple(d for d in GIF_PLATFORM_DOMAINS if d != "imgur.com")
+    for url in dict.fromkeys(_MESSAGE_URL_PATTERN.findall(raw_content)):
+        url_lower = url.lower()
+        if any(domain in url_lower for domain in skipped_pages) or not is_image_url(url):
+            continue
+        is_discord_gif = ".gif" in url_lower and any(d in url_lower for d in DISCORD_DOMAINS)
+        jobs.append(media("[GIF from Discord]" if is_discord_gif else f"[Image Link: {url}]", [url], ""))
+
+    text_additions = []
+    media_parts = []
+    for label, parts in await asyncio.gather(*jobs):
+        if label:
+            text_additions.append(label)
+        media_parts.extend(parts)
+    return "\n".join(text_additions), media_parts

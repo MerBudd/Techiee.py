@@ -1,5 +1,71 @@
 # Changelog
 
+## [3.0.0] - 2026-12-13
+
+### 🚀 Highlights
+* **Gemini 4 models**: The default lineup is now `gemini-3.5-flash-lite` (fast, low latency), `gemini-4-hydrogen` (balanced, everyday use) and `gemini-4-neon` (complex work, paid key only), with Nano Banana 3 (`gemini-nano-banana-3`) as the default image model. Nano Banana 2.1 (`gemini-nano-banana-2.1`) and 2 Lite (`gemini-3.1-flash-lite-image`) remain as faster image options.
+* **Better image editing**: `/image` supports masked edits (a PNG mask that marks what to change), transparent backgrounds, 1K/2K/4K output and multiple output images.
+* **Native Gemini features instead of custom code**: Gemini now reads websites itself through the URL context tool (replacing the custom HTML scraper), and media is sent inline up to the current API limits instead of always going through the Files API.
+* **Faster and leaner**: One shared pipeline handles every message type; reply chains, GIFs, emojis and image links download in parallel; retries and regenerations never re-download attachments; and implicit prompt caching now works.
+* **Up-to-date SDK**: Requires `google-genai` 3.9+ and uses the SDK's native async client with one pooled client per API key.
+
+---
+
+### ✨ Added
+
+#### 🤖 AI Core & Model Management
+* **`xhigh` thinking level** in `/thinking` and `/settings` for Gemini 4 models.
+* **Per-model thinking levels**: Each model has a list of supported levels, and a requested level is mapped to the closest one the model supports (for example `minimal` becomes `low` on Gemini 4, and `xhigh` becomes `high` on Flash-Lite), so switching models never causes API errors.
+* **Clear empty-response messages**: When Gemini returns no text, the bot says why (blocked by safety filters, hit the output limit, or another finish reason).
+* **Optional request hedging** (`request_hedge_delay_seconds`, off by default): if enabled, a slow request is raced against a second request on the next API key and the loser is cancelled.
+* **Request timeout setting** (`request_timeout_seconds`, default 600s).
+
+#### 🛠️ Commands & Administration
+* **`/image` options**: `mask`, `resolution` (1K, 2K, 4K), `transparent`, and 3:2, 2:3 and 4:5 aspect ratios. Masks and transparency require Nano Banana 3, and the command explains this when another model is selected.
+* **Regenerate expiry message**: Reacting 🔄 on a reply that is too old to regenerate now explains why instead of doing nothing.
+
+#### 🖼️ Multimodal & Media Processing
+* **Text files as text**: Code, logs and other text files are sent to Gemini as text instead of being uploaded.
+* **Mixed attachments in one request**: Images, videos, audio, PDFs and text files in a single message are processed together, along with any GIFs, emojis or image links in the same message.
+* **Smart MIME detection** from Discord's content type, the server's header and the file extension.
+
+#### 🧪 Testing & CI/CD
+* **Automated test suite** (`tests/`) for configuration, Gemini utilities, key rotation and message processing, plus a GitHub Actions release workflow (`.github/workflows/release.yml`).
+* Expanded the test suite to 78 tests covering media handling, the inline size budget, Files API key pinning, image requests (masks, transparency, multiple outputs), per-model thinking levels, LaTeX currency handling and regenerate expiry.
+
+---
+
+### 🔄 Changed & Refactored
+* **Unified processors**: The separate image, video and file processors are merged into one `AttachmentProcessor`, and every processor uses one shared `respond_and_send` flow in `cogs/processors/base.py`.
+* **Inline media first**: Attachments up to 100 MB (50 MB for PDFs) are sent inline, sharing one size budget per message; only larger files go through the Files API, in parallel. Requests that use uploaded files stay on the API key that uploaded them.
+* **Time in the latest message**: The exact current time is now attached to the newest message instead of the system prompt, so Gemini's implicit caching can reuse the rest of the prompt.
+* **Removed deprecated sampling settings**: `temperature` and `top_p` are no longer sent (Gemini now ignores them and will reject them in future). The output cap was raised to 65,536 tokens, and `/admin-config` no longer shows those two fields.
+* **Standard emojis are read from text**: The bot no longer downloads an image for every Unicode emoji, since Gemini understands them natively.
+* **Reply chains use Discord's cache** where possible instead of fetching every parent message.
+* **Stored history drops expired media**, so old images and videos don't stay in memory.
+* **Regenerate memory limit**: 🔄 regenerate now works for the 100 most recent replies from the last hour (🗑️ delete still works for the last 1,000), which stops old images from piling up in memory.
+* **Removed leftover Interactions API plumbing** (`interaction_history`) from the earlier migration that was reverted.
+* **Dependency minimums** in `requirements.txt`: `google-genai>=3.9.0`, `discord.py>=2.7.1`, `aiohttp>=3.14`.
+* **Keep-alive web server** now runs as a daemon thread, so it no longer keeps the process running after the bot stops.
+
+---
+
+### 🐛 Fixed
+* **System prompt model name**: The system prompt showed the model's raw config data instead of its name.
+* **Attachments dropped other media**: Messages with attachments ignored GIFs, emojis and image links in the same message.
+* **`/create-thread` crash**: New threads were added to a set using a list method.
+* **Stale default settings**: Settings now always start from the current (admin-overridden) defaults.
+* **Image edits forced to 1:1**: Edits now keep the input image's shape unless an aspect ratio is chosen.
+* **Only the last generated image was sent**, and draft "thought" images could be returned. All final images are now sent.
+* **Currency in LaTeX conversion**: Text like "$5 and $10" is no longer turned into inline math.
+* **Failed regenerations replaced good answers**: If regenerating fails, the original reply and history are kept.
+* **One broken reply chain or embed dropped the whole message**: The bot now answers without the failed extras.
+* **Website links with a preview image skipped the website**: They are now read with URL context.
+* **SVG files sent as images**: SVGs are now sent as text, since Gemini doesn't accept them as images.
+* **No size limit on downloads**: Linked media is capped (25 MB and 30s for GIFs, emojis and links), and attachments are capped at the Files API limit.
+
+---
+
 ## [2.10.0-exp] - 2026-03-14
 
 ### Added

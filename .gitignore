@@ -3,3 +3,7 @@ __pycache__
 .env
 .git
 .DS_Store
+
+# Local AI tooling config
+.mcp.json
+skills-lock.json

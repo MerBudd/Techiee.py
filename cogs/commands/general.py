@@ -6,7 +6,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.config_manager import dynamic_config
-from utils.gemini import tracked_threads, message_history, pending_context, clear_interaction_history
+from utils.gemini import (
+    tracked_threads,
+    message_history,
+    pending_context,
+    get_interaction_context_key,
+)
 
 
 class General(commands.Cog):
@@ -30,7 +35,7 @@ class General(commands.Cog):
         # Create a tracked thread for bot conversations.
         try:
             thread = await interaction.channel.create_thread(name=name, type=discord.ChannelType.public_thread, auto_archive_duration=60)
-            tracked_threads.append(thread.id)
+            tracked_threads.add(thread.id)
             await interaction.response.send_message(f"Thread '{name}' created! Go to <#{thread.id}> to join the thread and chat with me there.")
         except Exception:
             await interaction.response.send_message("❗️ Error creating thread!")
@@ -39,38 +44,15 @@ class General(commands.Cog):
     @app_commands.command(name='forget', description='Clear your conversation history with Techiee in the current context (DM, thread, or channel).')
     async def forget(self, interaction: discord.Interaction):
         """Clear message history for the current context."""
-        # Determine the appropriate history key based on context
-        channel_id = interaction.channel.id
-        user_id = interaction.user.id
-        
-        # Thread context
-        if channel_id in tracked_threads:
-            history_key = ("thread", channel_id)
-            scope_msg = "this thread"
-        # DM context
-        elif isinstance(interaction.channel, discord.DMChannel):
-            history_key = ("dm", user_id)
-            scope_msg = "your DMs"
-        # Tracked channel context
-        elif channel_id in dynamic_config.tracked_channels:
-            history_key = ("tracked", user_id)
-            scope_msg = f"{interaction.user.mention} in this channel"
-        else:
-            # @mention context - global per-user history
-            history_key = ("mention", user_id)
-            scope_msg = "your @mentions"
+        history_key, scope_msg, _ = get_interaction_context_key(interaction)
         
         if history_key in message_history:
             del message_history[history_key]
-            # Also clear pending context and interaction history for this key
-            if history_key in pending_context:
-                del pending_context[history_key]
-            clear_interaction_history(history_key)
+            pending_context.pop(history_key, None)
             await interaction.response.send_message(f"🧼 History cleared for {scope_msg}!")
         elif history_key in pending_context:
             # Only pending context exists
             del pending_context[history_key]
-            clear_interaction_history(history_key)
             await interaction.response.send_message(f"🧼 Pending context cleared for {scope_msg}!")
         else:
             await interaction.response.send_message("📭 No history to clear in this context.")

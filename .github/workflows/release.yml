@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_override:
+        description: "Version to release (e.g. 2.10.0-exp). Leave blank to auto-detect latest from CHANGELOG.md"
+        required: false
+        default: ""
+        type: string
+      title_override:
+        description: "Custom release title override (optional)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Pre-release setting (auto-detects based on version if 'auto')"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+      draft:
+        description: "Create as a draft release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish-release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Run Tests
+        run: |
+          pip install -r requirements.txt pytest
+          python -m pytest -q
+
+      - name: Extract Release Notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          TITLE_OVERRIDE: ${{ inputs.title_override }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          FLAGS=(--prerelease "$PRERELEASE")
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            FLAGS+=(--version "$VERSION_OVERRIDE")
+          fi
+          if [ -n "$TITLE_OVERRIDE" ]; then
+            FLAGS+=(--title "$TITLE_OVERRIDE")
+          fi
+
+          python .github/scripts/extract_release_notes.py \
+            --changelog CHANGELOG.md \
+            --output-file release_notes.md \
+            --repo "$REPO" \
+            --branch "$BRANCH_NAME" \
+            --github-output \
+            "${FLAGS[@]}"
+
+      - name: Configure Git User & Ensure Tag Exists
+        env:
+          TAG: ${{ steps.notes.outputs.tag_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            TAG_COMMIT=$(git rev-list -n 1 "refs/tags/$TAG")
+            if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::warning::Tag $TAG already exists on $TAG_COMMIT, not on this commit ($GITHUB_SHA). The release will point to the existing tag."
+            else
+              echo "Tag $TAG already exists on this commit."
+            fi
+          else
+            echo "Creating tag $TAG on $GITHUB_SHA..."
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.notes.outputs.tag_name }}
+          name: ${{ steps.notes.outputs.release_title }}
+          body_path: release_notes.md
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ steps.notes.outputs.is_prerelease == 'true' }}
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
