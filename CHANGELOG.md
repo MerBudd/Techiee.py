@@ -28,6 +28,8 @@
 * **Text files as text**: Code, logs and other text files are sent to Gemini as text instead of being uploaded.
 * **Mixed attachments in one request**: Images, videos, audio, PDFs and text files in a single message are processed together, along with any GIFs, emojis or image links in the same message.
 * **Smart MIME detection** from Discord's content type, the server's header and the file extension.
+* **Sticker images**: PNG, APNG and GIF stickers are now sent to Gemini as images (Lottie stickers stay text labels).
+* **Links in normal chat**: The native URL context tool is now on for every chat turn, so Gemini can read links in replies, attachments and YouTube messages too.
 
 #### 🧪 Testing & CI/CD
 * **Automated test suite** (`tests/`) for configuration, Gemini utilities, key rotation and message processing, plus a GitHub Actions release workflow (`.github/workflows/release.yml`).
@@ -47,6 +49,10 @@
 * **Removed leftover Interactions API plumbing** (`interaction_history`) from the earlier migration that was reverted.
 * **Dependency minimums** in `requirements.txt`: `google-genai>=3.9.0`, `discord.py>=2.7.1`, `aiohttp>=3.14`.
 * **Keep-alive web server** now runs as a daemon thread, so it no longer keeps the process running after the bot stops.
+* **Low media resolution for decorative images**: Custom emojis and stickers use Gemini's per-part low media resolution, which cuts their token cost.
+* **Leaner gateway connection**: The bot now requests only the default intents plus message content instead of every intent, so it no longer receives presence and member events it never used.
+* **500 INTERNAL errors are retried** (with key rotation) like 429 and 503 errors.
+* **No-polling typing indicator**: The typing session waits on an event instead of checking every 0.3s, and uses discord.py's public typing API.
 
 ---
 
@@ -63,6 +69,14 @@
 * **Website links with a preview image skipped the website**: They are now read with URL context.
 * **SVG files sent as images**: SVGs are now sent as text, since Gemini doesn't accept them as images.
 * **No size limit on downloads**: Linked media is capped (25 MB and 30s for GIFs, emojis and links), and attachments are capped at the Files API limit.
+* **🗑️/🔄 changed the wrong reply in history**: Deleting or regenerating an older reply removed the newest stored answer instead, and deleting an error reply removed a real answer. Reactions now change exactly the reply they were used on.
+* **File names treated as websites**: Messages like "check config.py" were sent through the website flow. Links now need `http(s)://` or `www.`, and trailing punctuation or `<...>` wrapping is no longer kept in the URL.
+* **Split code blocks lost formatting**: Code blocks longer than one Discord message are now closed and reopened (with their language) across the split messages.
+* **Files API uploads in earlier turns** could hit a different API key and fail; requests now stay on the uploading key for any upload still in the request.
+* **Background tasks could be garbage-collected** mid-run (message handling, retry countdowns, typing stops); they are now kept alive until they finish.
+* **Error handler** could fail to answer cooldown and permission errors on already-deferred commands, and now logs tracebacks for unexpected errors.
+* **`/conversation-summary`** no longer sends web tools with the request, and shows errors as plain messages instead of as a summary.
+* **Admin config** is written atomically (no corrupt `admin_config.json` after a crash), and negative history limits are rejected.
 
 ---
 

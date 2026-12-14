@@ -16,7 +16,10 @@ keep_alive()
 
 # --- Discord Bot Setup ---
 
-defaultIntents = discord.Intents.all()
+# Only the intents the bot uses. Intents.all() also subscribed to the privileged presence and member
+# events (every status/activity change in every server), which the bot never reads.
+defaultIntents = discord.Intents.default()
+defaultIntents.message_content = True  # read message text in tracked channels, DMs and @mentions
 
 bot = commands.Bot(
     command_prefix="!",

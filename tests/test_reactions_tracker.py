@@ -1,7 +1,8 @@
+import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from cogs.reactions import ResponseTracker
+from cogs.reactions import Reactions, ResponseTracker
 
 
 class TestResponseTracker(unittest.TestCase):
@@ -30,6 +31,39 @@ class TestResponseTracker(unittest.TestCase):
         tracker.track(2, author_id=1, original_message=None, regenerate_callback="cb2")
         self.assertIsNone(tracker.get(1))
         self.assertNotIn(1, tracker._callbacks)
+
+
+class TestReactionHistoryUpdates(unittest.TestCase):
+    """🗑️/🔄 must change the exact reply they were used on, never another one."""
+
+    def setUp(self):
+        import utils.gemini as gemini
+        self.gemini = gemini
+        self.key = ("test", 1)
+        self.old_reply = MagicMock(role="model")
+        self.new_reply = MagicMock(role="model")
+        self.history = [MagicMock(role="user"), self.old_reply, MagicMock(role="user"), self.new_reply]
+        gemini.message_history[self.key] = self.history
+        self.channel = MagicMock()
+        self.channel.get_partial_message.return_value.delete = AsyncMock()
+        self.message = MagicMock(id=99, channel=self.channel)
+
+    def tearDown(self):
+        self.gemini.message_history.pop(self.key, None)
+
+    def _info(self, entry):
+        return {"author_id": 1, "original_message": MagicMock(), "all_message_ids": [99],
+                "history_key": self.key, "history_entry": entry, "regenerate_callback": None}
+
+    def test_delete_removes_only_that_reply(self):
+        asyncio.run(Reactions(MagicMock())._handle_delete(self.message, self._info(self.old_reply)))
+        self.assertNotIn(self.old_reply, self.history)
+        self.assertIn(self.new_reply, self.history)
+
+    def test_delete_of_unstored_reply_keeps_history(self):
+        # Error replies are never stored, so deleting one must not remove a real answer
+        asyncio.run(Reactions(MagicMock())._handle_delete(self.message, self._info(None)))
+        self.assertEqual(len(self.history), 4)
 
 
 if __name__ == "__main__":

@@ -175,6 +175,7 @@ class TestErrorClassifiers(unittest.TestCase):
             self.assertFalse(gemini_module.is_server_overload_error(Exception(msg)), f"False positive for: {msg}")
 
     def test_is_transient_error(self):
+        self.assertTrue(gemini_module.is_transient_error(Exception("500 INTERNAL. An internal error has occurred.")))
         self.assertTrue(gemini_module.is_transient_error(Exception("429 RESOURCE_EXHAUSTED")))
         self.assertTrue(gemini_module.is_transient_error(Exception("503 Model is overloaded")))
         self.assertFalse(gemini_module.is_transient_error(Exception("400 Bad Request: Invalid field")))
@@ -411,6 +412,10 @@ class TestWebsiteUserParts(unittest.TestCase):
         tools = gemini_module.url_tools()
         self.assertIs(tools[0], gemini_module.url_context_tool)
 
+    def test_chat_tools_include_url_context(self):
+        # Gemini reads links in normal chat natively too (no custom scraping)
+        self.assertIn(gemini_module.url_context_tool, gemini_module.text_tools())
+
 
 class TestMediaHandling(unittest.TestCase):
 
@@ -538,6 +543,9 @@ class TestProcessAttachments(unittest.TestCase):
         content = gemini_module.Content(role="user", parts=[gemini_module.Part(text="hi"), part])
         self.assertEqual(gemini_module._uploader_key_for(content), 1)
         self.assertIsNone(gemini_module._uploader_key_for(gemini_module.Content(parts=[gemini_module.Part(text="x")])))
+        # An upload from an earlier turn that is still in the request pins the key too
+        later = gemini_module.Content(role="user", parts=[gemini_module.Part(text="and now?")])
+        self.assertEqual(gemini_module._uploader_key_for([content, later]), 1)
 
         seen = []
         async def _call(client):

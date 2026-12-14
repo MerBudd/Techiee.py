@@ -58,8 +58,9 @@ class AISettingsModal(ui.Modal, title="Configure AI Settings"):
             gen_cfg["max_output_tokens"] = max(1, min(65536, int(self.tokens.value)))
             
             dynamic_config.set("generation_config", gen_cfg)
-            dynamic_config.set("max_history", int(self.history.value))
-            dynamic_config.set("max_media_history", int(self.media_history.value))
+            # 0 disables history; negative values would wipe history on every message
+            dynamic_config.set("max_history", max(0, int(self.history.value)))
+            dynamic_config.set("max_media_history", max(0, int(self.media_history.value)))
             await interaction.response.send_message("✅ AI Settings updated successfully.", ephemeral=True)
         except ValueError:
             await interaction.response.send_message("❌ Invalid format. Please use numbers only.", ephemeral=True)

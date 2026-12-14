@@ -45,7 +45,7 @@ class ResponseTracker:
                 break
             del self._callbacks[oldest_id]
 
-    def track(self, bot_message_id: int, author_id: int, original_message, regenerate_callback=None, all_message_ids=None, history_key=None):
+    def track(self, bot_message_id: int, author_id: int, original_message, regenerate_callback=None, all_message_ids=None, history_key=None, history_entry=None):
         """Track a bot response.
 
         Args:
@@ -55,6 +55,7 @@ class ResponseTracker:
             regenerate_callback: Async function to regenerate the response
             all_message_ids: List of all split message IDs (for multi-message responses)
             history_key: Tuple key for message_history (for updating history on delete/regenerate)
+            history_entry: The model Content stored in history for this reply (None if it wasn't stored)
         """
         if len(self._responses) >= self.max_size:
             oldest_id, _ = self._responses.popitem(last=False)
@@ -65,6 +66,7 @@ class ResponseTracker:
             "original_message": original_message,
             "all_message_ids": all_message_ids or [bot_message_id],
             "history_key": history_key,
+            "history_entry": history_entry,
         }
         if regenerate_callback is not None:
             self._callbacks[bot_message_id] = (time.monotonic(), regenerate_callback)
@@ -83,6 +85,21 @@ class ResponseTracker:
         """Remove a tracked response."""
         self._responses.pop(bot_message_id, None)
         self._callbacks.pop(bot_message_id, None)
+
+
+def _history_index(history_key, history_entry):
+    """Position of this exact reply in stored history (None if it was never stored, trimmed or forgotten)."""
+    from utils.gemini import message_history
+
+    if history_key is None or history_entry is None:
+        return None
+    history = message_history.get(history_key)
+    if not history:
+        return None
+    for index, item in enumerate(history):
+        if item is history_entry:
+            return index
+    return None
 
 
 # Global tracker instance
@@ -104,94 +121,81 @@ class Reactions(commands.Cog):
         # Ignore bot's own reactions
         if payload.user_id == self.bot.user.id:
             return
-        
+
         emoji = str(payload.emoji)
         if emoji not in (self.DELETE_EMOJI, self.REGENERATE_EMOJI):
             return
-        
+
         # Check if this is a tracked bot response
         tracking_info = response_tracker.get(payload.message_id)
         if not tracking_info:
             return
-        
-        # Get the channel and message
+
+        # Get the channel (cache first) and a partial message: no API call is needed to delete it,
+        # remove reactions from it or reply next to it.
         channel = self.bot.get_channel(payload.channel_id)
         if not channel:
             try:
                 channel = await self.bot.fetch_channel(payload.channel_id)
-            except discord.NotFound:
+            except (discord.NotFound, discord.Forbidden):
                 return
-        
-        try:
-            message = await channel.fetch_message(payload.message_id)
-        except discord.NotFound:
-            response_tracker.remove(payload.message_id)
-            return
-        
+        message = channel.get_partial_message(payload.message_id)
+
         # Check if the reactor is the original author
         if payload.user_id != tracking_info["author_id"]:
-            # Remove their reaction
             try:
-                user = await self.bot.fetch_user(payload.user_id)
-                await message.remove_reaction(payload.emoji, user)
-            except (discord.NotFound, discord.Forbidden):
+                await message.remove_reaction(payload.emoji, discord.Object(id=payload.user_id))
+            except discord.NotFound:
+                response_tracker.remove(payload.message_id)
+                return
+            except discord.HTTPException:
                 pass
-            
+
             # Send ephemeral-like message (delete after a few seconds)
             try:
                 await channel.send(
                     f"<@{payload.user_id}> Only the original author can use this reaction.",
                     delete_after=5.0
                 )
-            except discord.Forbidden:
+            except discord.HTTPException:
                 pass
             return
-        
+
         # Handle the action
         if emoji == self.DELETE_EMOJI:
             await self._handle_delete(message, tracking_info)
         elif emoji == self.REGENERATE_EMOJI:
             await self._handle_regenerate(message, tracking_info, channel)
-    
-    async def _handle_delete(self, message: discord.Message, tracking_info: dict):
-        """Delete the bot's response (all splits) and update history."""
+
+    async def _handle_delete(self, message, tracking_info: dict):
+        """Delete the bot's response (all splits) and drop exactly that reply from history."""
         from utils.gemini import message_history
-        
-        # Get all message IDs for this response (handles split messages)
-        all_message_ids = tracking_info.get("all_message_ids", [message.id])
-        history_key = tracking_info.get("history_key")
-        
+
         # Delete all split messages
         channel = message.channel
-        for msg_id in all_message_ids:
+        for msg_id in tracking_info.get("all_message_ids", [message.id]):
             try:
                 await channel.get_partial_message(msg_id).delete()
-            except (discord.NotFound, discord.Forbidden):
+            except discord.HTTPException:
                 pass
-        
-        # Remove from tracker
+
         response_tracker.remove(message.id)
-        
-        # Update history: remove the last model response
-        if history_key and history_key in message_history:
-            history = message_history[history_key]
-            # Find and remove the last model response
-            for i in range(len(history) - 1, -1, -1):
-                if history[i].role == "model":
-                    history.pop(i)
-                    break
-        
-    
-    async def _handle_regenerate(self, message: discord.Message, tracking_info: dict, channel):
-        """Regenerate the bot's response (deletes all splits, updates history)."""
-        from utils.gemini import message_history
+
+        history_key = tracking_info.get("history_key")
+        index = _history_index(history_key, tracking_info.get("history_entry"))
+        if index is not None:
+            del message_history[history_key][index]
+
+    async def _handle_regenerate(self, message, tracking_info: dict, channel):
+        """Regenerate the bot's response (deletes all splits, replaces that reply in history)."""
+        from utils.gemini import message_history, create_model_content
         from utils.helpers import split_and_send_messages
-        
+
         regenerate_callback = tracking_info.get("regenerate_callback")
         original_message = tracking_info.get("original_message")
         all_message_ids = tracking_info.get("all_message_ids", [message.id])
         history_key = tracking_info.get("history_key")
-        
+
         if not original_message:
             return
         if not regenerate_callback:
@@ -201,21 +205,19 @@ class Reactions(commands.Cog):
                     f"{original_message.author.mention} This reply is too old to regenerate. Send your message again instead.",
                     delete_after=10.0,
                 )
-            except (discord.NotFound, discord.Forbidden):
+            except discord.HTTPException:
                 pass
             return
-        
+
         # Remove the regenerate reaction (show we're processing)
         try:
             await message.remove_reaction(self.REGENERATE_EMOJI, self.bot.user)
-        except (discord.NotFound, discord.Forbidden):
+        except discord.HTTPException:
             pass
-        
+
         try:
             # Show typing indicator while generating
-            new_response = None
             async with channel.typing():
-                # Call regenerate callback to get new response
                 new_response = await regenerate_callback()
 
             # Keep the old answer (and history) if regeneration failed
@@ -230,49 +232,39 @@ class Reactions(commands.Cog):
             for msg_id in all_message_ids:
                 try:
                     await channel.get_partial_message(msg_id).delete()
-                except (discord.NotFound, discord.Forbidden):
+                except discord.HTTPException:
                     pass
-            
+
             response_tracker.remove(message.id)
-            
-            # Update history: remove old model response, add new one
-            if history_key and history_key in message_history:
-                history = message_history[history_key]
-                # Find and remove the last model response
-                for i in range(len(history) - 1, -1, -1):
-                    if history[i].role == "model":
-                        history.pop(i)
-                        break
-                
-                # Add the new regenerated response to history
-                if new_response:
-                    from utils.gemini import create_model_content
-                    model_content = create_model_content(new_response)
-                    history.append(model_content)
-            
-            # Send new response (outside typing block to stop indicator)
-            from cogs.reactions import add_reaction_buttons
+
+            # Replace exactly this reply in history (if it is still there)
+            new_entry = None
+            index = _history_index(history_key, tracking_info.get("history_entry"))
+            if index is not None:
+                new_entry = create_model_content(new_response)
+                message_history[history_key][index] = new_entry
+
             sent_messages = await split_and_send_messages(
                 original_message,
                 new_response,
                 1900,
                 original_message.author.id
             )
-            
+
             # Track new response and add reactions to last split only
             if sent_messages:
-                all_ids = [m.id for m in sent_messages]
                 last_msg = sent_messages[-1]
                 response_tracker.track(
                     bot_message_id=last_msg.id,
                     author_id=original_message.author.id,
                     original_message=original_message,
                     regenerate_callback=regenerate_callback,
-                    all_message_ids=all_ids,
-                    history_key=history_key
+                    all_message_ids=[m.id for m in sent_messages],
+                    history_key=history_key,
+                    history_entry=new_entry,
                 )
                 await add_reaction_buttons(last_msg)
-                
+
         except Exception as e:
             # If regeneration fails, notify the user
             try:
@@ -280,9 +272,8 @@ class Reactions(commands.Cog):
                     f"❌ Failed to regenerate response: {str(e)[:100]}",
                     delete_after=10.0
                 )
-            except discord.Forbidden:
+            except discord.HTTPException:
                 pass
-
 
 
 async def add_reaction_buttons(message: discord.Message):

@@ -1,6 +1,8 @@
 """
 Error handler cog - Global error handling for app commands.
 """
+import traceback
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -14,41 +16,31 @@ class ErrorHandler(commands.Cog):
         # Register the error handler
         self.bot.tree.on_error = self.on_app_command_error
     
+    @staticmethod
+    async def _reply(interaction: discord.Interaction, text: str):
+        """Send an ephemeral error, whether or not the interaction was already responded to/deferred."""
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(text, ephemeral=True)
+            else:
+                await interaction.response.send_message(text, ephemeral=True)
+        except discord.HTTPException:
+            pass  # Interaction expired or channel gone: nothing else to do
+
     async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         """Handle errors from app commands globally."""
-        
         if isinstance(error, app_commands.CommandOnCooldown):
-            await interaction.response.send_message(
-                f"⏳ This command is on cooldown! Try again in **{error.retry_after:.1f}** seconds.",
-                ephemeral=True
-            )
+            await self._reply(interaction, f"⏳ This command is on cooldown! Try again in **{error.retry_after:.1f}** seconds.")
         elif isinstance(error, app_commands.MissingPermissions):
-            await interaction.response.send_message(
-                "❌ You don't have permission to use this command.",
-                ephemeral=True
-            )
+            await self._reply(interaction, "❌ You don't have permission to use this command.")
         elif isinstance(error, app_commands.BotMissingPermissions):
-            await interaction.response.send_message(
-                "❌ I don't have the required permissions to do that.",
-                ephemeral=True
-            )
+            await self._reply(interaction, "❌ I don't have the required permissions to do that.")
         else:
-            # Log unexpected errors
-            print(f"⚠️ App command error: {error}")
-            # Try to send a generic error message
-            try:
-                if not interaction.response.is_done():
-                    await interaction.response.send_message(
-                        "❌ An error occurred while processing this command.",
-                        ephemeral=True
-                    )
-                else:
-                    await interaction.followup.send(
-                        "❌ An error occurred while processing this command.",
-                        ephemeral=True
-                    )
-            except discord.HTTPException:
-                pass  # Can't send message, just log it
+            # Log unexpected errors with their traceback
+            command_name = interaction.command.qualified_name if interaction.command else "unknown"
+            print(f"⚠️ App command error in /{command_name}: {error}", flush=True)
+            traceback.print_exception(type(error), error, error.__traceback__)
+            await self._reply(interaction, "❌ An error occurred while processing this command.")
 
 
 async def setup(bot):

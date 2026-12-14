@@ -23,9 +23,12 @@ class ConfigManager:
                 self.overrides = {}
 
     def save(self):
+        # Write to a temp file and swap it in, so a crash mid-write can't leave a corrupt config.
+        tmp_file = f"{CONFIG_FILE}.tmp"
         try:
-            with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+            with open(tmp_file, 'w', encoding='utf-8') as f:
                 json.dump(self.overrides, f, indent=4)
+            os.replace(tmp_file, CONFIG_FILE)
         except Exception as e:
             print(f"Failed to save admin config overrides: {e}")
 
