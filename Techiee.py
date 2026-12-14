@@ -16,7 +16,13 @@ keep_alive()
 
 # --- Discord Bot Setup ---
 
-defaultIntents = discord.Intents.all()
+# Only the intents the bot uses. Intents.all() also subscribed to presence events (every status and
+# activity change in every server), which the bot never reads.
+defaultIntents = discord.Intents.default()
+defaultIntents.message_content = True  # read message text in tracked channels, DMs and @mentions
+# Keeps the member cache, so messages fetched over REST (reply chains, /context) still show server
+# nicknames instead of global names.
+defaultIntents.members = True
 
 bot = commands.Bot(
     command_prefix="!",

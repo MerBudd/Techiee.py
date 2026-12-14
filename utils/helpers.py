@@ -11,8 +11,10 @@ CUSTOM_EMOJI_PATTERN = re.compile(r'<(a?):(\w+):(\d+)>')
 ANIMATED_EMOJI_CLEAN_PATTERN = re.compile(r'<a:(\w+):\d+>')
 STATIC_EMOJI_CLEAN_PATTERN = re.compile(r'<:(\w+):\d+>')
 
+# A scheme (or "www.") is required, like Discord's own link detection, so file names such as
+# "config.py" or "node.js" in normal chat aren't mistaken for websites.
 URL_REGEX = re.compile(
-    r'(?:(?:https?|ftp)://)?'
+    r'(?:https?://|(?=www\.))'
     r'(?:\S+(?::\S*)?@)?'
     r'(?:'
     r'(?!(?:10|127)(?:\.\d{1,3}){3})'
@@ -51,6 +53,9 @@ LATEX_DISPLAY_MATH_PATTERN = re.compile(r'\$\$([^\$]+)\$\$')
 # Inline math must hug its delimiters ("$x^2$", not "$5 and $") and the closing "$" must not be
 # followed by a digit, so currency like "$5 and $10" is left alone.
 LATEX_INLINE_MATH_PATTERN = re.compile(r'(?<!\$)\$(?!\s)([^\$\n]+?)(?<!\s)\$(?![\d\$])')
+
+# Opening/closing code fences at the start of a line; group 1 is the language (if any).
+CODE_FENCE_PATTERN = re.compile(r'^[ \t]*```([\w+#.-]*)', re.MULTILINE)
 
 IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.bmp', '.heic', '.svg')
 
@@ -217,6 +222,21 @@ async def split_and_send_messages(message, text, max_length, user_id=None):
         chunk = remaining[:cut_pos].rstrip()
         chunks.append(chunk)
         remaining = remaining[cut_pos:].lstrip()
+
+    # A code block longer than one message gets split inside its fence: close it at the end of the
+    # chunk and reopen it (same language) at the start of the next one, so formatting survives.
+    # (max_length is kept ~100 chars under Discord's 2000 limit, which leaves room for the fences.)
+    open_fence = None
+    for i, chunk in enumerate(chunks):
+        if open_fence is not None:
+            chunk = f"{open_fence}\n{chunk}"
+        open_fence = None
+        if chunk.count("```") % 2 == 1:
+            languages = CODE_FENCE_PATTERN.findall(chunk)
+            open_fence = f"```{languages[-1] if languages else ''}"
+            if i < len(chunks) - 1:
+                chunk = f"{chunk}\n```"
+        chunks[i] = chunk
     
     # Add indicators to each chunk
     # For continuation messages (2nd and later), add user mention after indicator
@@ -258,10 +278,26 @@ def clean_discord_message(input_string):
     return cleaned.strip()
 
 
+# Characters that usually end a sentence or wrap a link rather than belong to it.
+_URL_TRAILING_PUNCTUATION = '.,;:!?\'">)]}*_~|'
+
+
 def extract_url(string):
-    """Extract URL from a string."""
+    """Extract the first http(s)/www URL from a string (without trailing punctuation or <> wrapping)."""
+    if not string:
+        return None
     match = URL_REGEX.search(string)
-    return match.group(0) if match else None
+    if not match:
+        return None
+    url = match.group(0)
+    while url and url[-1] in _URL_TRAILING_PUNCTUATION:
+        # Keep a closing bracket that belongs to the URL, e.g. https://en.wikipedia.org/wiki/Foo_(bar)
+        if url[-1] == ")" and url.count("(") >= url.count(")"):
+            break
+        url = url[:-1]
+    if url.lower().startswith("www."):
+        url = f"https://{url}"
+    return url
 
 
 def is_youtube_url(url):
@@ -519,11 +555,21 @@ def _format_rich_embed(embed):
     return "[Embed]\n" + "\n".join(lines) + "\n[/Embed]" if lines else None
 
 
-async def _download_media_parts(session, urls, fallback_mime):
-    """Try each URL in turn; return Gemini Parts for the first one that yields supported media."""
-    from utils.gemini import detect_mime_type, download_bytes, is_supported_media_mime, media_to_parts
+async def _download_media_parts(session, urls, fallback_mime, low_resolution=False):
+    """Try each URL in turn; return Gemini Parts for the first one that yields supported media.
 
-    from utils.gemini import EXTRA_MEDIA_MAX_BYTES, EXTRA_MEDIA_TIMEOUT
+    low_resolution: tokenize the media at low resolution (Gemini 3+/4 per-part media resolution).
+    Used for small decorative images like custom emojis and stickers, which don't need full detail.
+    """
+    from google.genai.types import PartMediaResolution, PartMediaResolutionLevel
+    from utils.gemini import (
+        EXTRA_MEDIA_MAX_BYTES,
+        EXTRA_MEDIA_TIMEOUT,
+        detect_mime_type,
+        download_bytes,
+        is_supported_media_mime,
+        media_to_parts,
+    )
 
     for url in urls:
         data, content_type = await download_bytes(session, url, max_bytes=EXTRA_MEDIA_MAX_BYTES, timeout=EXTRA_MEDIA_TIMEOUT)
@@ -535,6 +581,10 @@ async def _download_media_parts(session, urls, fallback_mime):
             continue
         parts = await media_to_parts(data, mime)
         if parts:
+            if low_resolution:
+                for part in parts:
+                    if getattr(part, "inline_data", None) is not None or getattr(part, "file_data", None) is not None:
+                        part.media_resolution = PartMediaResolution(level=PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW)
             return parts
     return []
 
@@ -542,9 +592,9 @@ async def _download_media_parts(session, urls, fallback_mime):
 async def extract_media_parts_and_embed_text(message, session):
     """Extract enriched text (embeds, stickers, emojis, image links) and media Part objects from a Discord message.
 
-    Downloads GIFs (Tenor, Klipy, Giphy, Discord CDN), custom emojis and direct image/media links,
-    concurrently. Stickers are appended as text labels; standard Unicode emojis are already in the
-    message text, which Gemini reads natively.
+    Downloads GIFs (Tenor, Klipy, Giphy, Discord CDN), custom emojis, stickers and direct image/media
+    links, concurrently. Standard Unicode emojis are already in the message text, which Gemini reads
+    natively.
 
     Returns:
         Tuple of (enriched_text_addition: str, media_parts: list[Part])
@@ -561,10 +611,19 @@ async def extract_media_parts_and_embed_text(message, session):
 
     async def custom_emoji(label, url, fallback_mime):
         """Custom emojis are always named; the image follows its own label."""
-        parts = await _download_media_parts(session, [url], fallback_mime)
+        parts = await _download_media_parts(session, [url], fallback_mime, low_resolution=True)
         return label, ([Part(text=label)] + parts if parts else [])
 
-    jobs = [text_only(f"[Sticker: {getattr(sticker, 'name', 'Sticker')}]") for sticker in getattr(message, 'stickers', None) or []]
+    async def sticker(item):
+        """Stickers are always named; PNG/APNG/GIF stickers also send their image (Lottie can't be read)."""
+        label = f"[Sticker: {getattr(item, 'name', 'Sticker')}]"
+        url = getattr(item, "url", None)
+        if not url or "lottie" in str(getattr(item, "format", "")).lower():
+            return label, []
+        parts = await _download_media_parts(session, [str(url)], "image/png", low_resolution=True)
+        return label, parts
+
+    jobs = [sticker(item) for item in getattr(message, 'stickers', None) or []]
 
     for embed in getattr(message, 'embeds', None) or []:
         provider_name = embed.provider.name.lower() if embed.provider and embed.provider.name else ""

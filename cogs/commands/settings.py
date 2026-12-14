@@ -677,7 +677,8 @@ Conversation to summarize:
         # Summaries use the fast model with minimal thinking
         fast_model = next(iter(dynamic_config.text_models), dynamic_config.default_text_model)  # first = fast model
         settings = {"text_model": fast_model, "thinking_level": "minimal", "persona": None}
-        summary = await generate_response_with_text(full_prompt, settings)
+        # No tools: the summary only needs the text above (no web search or URL fetching)
+        summary = await generate_response_with_text(full_prompt, settings, tools=None)
         
         # Check for 503 error
         from utils.retry import is_503_error
@@ -685,6 +686,9 @@ Conversation to summarize:
             await interaction.followup.send(
                 "❌ The server is overloaded. Please try `/conversation-summary` again in a few moments."
             )
+            return
+        if summary.startswith("❌"):
+            await interaction.followup.send(summary[:2000])
             return
         
         # Send the summary

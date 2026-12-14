@@ -1,3 +1,4 @@
+import enum
 import unittest
 from utils.helpers import (
      extract_custom_emojis,
@@ -59,6 +60,21 @@ class TestHelpers(unittest.TestCase):
         invalid_texts = ["No URL here", "http//broken", "ftp://test", ""]
         for text in invalid_texts:
             self.assertIsNone(extract_url(text))
+
+    def test_extract_url_ignores_file_names(self):
+        for text in ["check my config.py please", "node.js vs deno", "open README.md", "e.g. this"]:
+            self.assertIsNone(extract_url(text), text)
+
+    def test_extract_url_strips_wrapping_and_punctuation(self):
+        cases = [
+            ("see https://example.com.", "https://example.com"),
+            ("(https://example.com/x)", "https://example.com/x"),
+            ("<https://youtu.be/abc123>", "https://youtu.be/abc123"),
+            ("read https://en.wikipedia.org/wiki/Foo_(bar).", "https://en.wikipedia.org/wiki/Foo_(bar)"),
+            ("go to www.google.com now", "https://www.google.com"),
+        ]
+        for text, expected in cases:
+            self.assertEqual(extract_url(text), expected)
 
     def test_is_youtube_url_dynamic(self):
         valid_yt_urls = [
@@ -131,6 +147,35 @@ class TestHelpers(unittest.TestCase):
             self.assertTrue(is_image_url(url), f"Expected {url} to be recognized as image CDN URL")
 
 
+class TestSplitMessages(unittest.IsolatedAsyncioTestCase):
+    async def test_long_code_block_is_closed_and_reopened(self):
+        from utils.helpers import split_and_send_messages
+
+        sent = []
+
+        class _Channel:
+            async def send(self, text):
+                sent.append(text)
+                return text
+
+        class _Message:
+            channel = _Channel()
+
+            async def reply(self, text, mention_author=True):
+                sent.append(text)
+                return text
+
+        code = "```python\n" + "\n".join(f"print('line {i} of a long program')" for i in range(120)) + "\n```\nDone."
+        await split_and_send_messages(_Message(), "Code:\n" + code, 1900, 42)
+
+        self.assertGreater(len(sent), 1)
+        for chunk in sent:
+            self.assertLessEqual(len(chunk), 2000)
+            self.assertEqual(chunk.count("```") % 2, 0, chunk[-80:])
+        for chunk in sent[1:]:
+            self.assertTrue(chunk.startswith("```python\n"))
+
+
 class TestMediaExtractionAsync(unittest.IsolatedAsyncioTestCase):
     """Asynchronous tests for extract_media_parts_and_embed_text."""
 
@@ -140,9 +185,11 @@ class TestMediaExtractionAsync(unittest.IsolatedAsyncioTestCase):
 
         sticker1 = MagicMock()
         sticker1.name = "Happy Wumpus"
+        sticker1.url = None  # no image available
 
         sticker2 = MagicMock()
         sticker2.name = "Wave"
+        sticker2.format = "StickerFormatType.lottie"  # Lottie can't be sent to Gemini
 
         message = MagicMock()
         message.stickers = [sticker1, sticker2]
@@ -156,6 +203,34 @@ class TestMediaExtractionAsync(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[Sticker: Happy Wumpus]", text)
         self.assertIn("[Sticker: Wave]", text)
         self.assertEqual(len(parts), 0)
+
+    async def test_sticker_image_is_sent_at_low_resolution(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import utils.gemini as gemini
+        from utils.helpers import extract_media_parts_and_embed_text
+
+        sticker = MagicMock()
+        sticker.name = "Wumpus"
+        sticker.format = "StickerFormatType.png"
+        sticker.url = "https://media.discordapp.net/stickers/1.png"
+
+        message = MagicMock()
+        message.stickers = [sticker]
+        message.embeds = []
+        message.content = ""
+
+        from types import SimpleNamespace
+        image_part = SimpleNamespace(inline_data=b"png-bytes", file_data=None, media_resolution=None)
+        with patch.object(gemini, "download_bytes", AsyncMock(return_value=(b"png-bytes", "image/png"))), \
+             patch.object(gemini, "media_to_parts", AsyncMock(return_value=[image_part])):
+            text, parts = await extract_media_parts_and_embed_text(message, MagicMock())
+
+        self.assertEqual(text, "[Sticker: Wumpus]")
+        self.assertEqual(parts, [image_part])
+        self.assertIsNotNone(image_part.media_resolution)
+        level = image_part.media_resolution.level
+        if isinstance(level, enum.Enum):  # real SDK types (other test modules may stub them)
+            self.assertEqual(level.name, "MEDIA_RESOLUTION_LOW")
 
     async def test_tenor_gif_prioritizes_video_stream(self):
         from unittest.mock import AsyncMock, MagicMock, patch

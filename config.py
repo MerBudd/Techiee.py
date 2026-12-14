@@ -104,7 +104,7 @@ enable_google_search = False
 # The list of tracked channels (the Discord IDs of said channels), in which Techiee will always respond to messages
 tracked_channels = [
     1234567890123456789,
-	1208874114916425828,
+    1208874114916425828,
     1539226470294233199,
 ]
 

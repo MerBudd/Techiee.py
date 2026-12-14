@@ -35,9 +35,13 @@ async def respond_and_send(message, user_parts, settings, reply_chain_context=No
         return await respond_to_user_parts(user_parts, settings, history, user_display_name, user_username, tools=tools)
 
     async def update_history(response_text):
-        if dynamic_config.max_history > 0:
-            update_message_history(message, create_user_content(user_parts))
-            update_message_history(message, create_model_content(response_text))
+        """Store this turn; returns the stored model entry so 🗑️/🔄 can find exactly this reply later."""
+        if dynamic_config.max_history <= 0:
+            return None
+        model_content = create_model_content(response_text)
+        update_message_history(message, create_user_content(user_parts))
+        update_message_history(message, model_content)
+        return model_content
 
     response_text = await generate()
     await send_response_with_retry(message, response_text, generate, update_history, history_key)

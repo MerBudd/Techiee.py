@@ -8,6 +8,7 @@ from discord import ui
 
 from utils.typing import typing_manager
 from utils.helpers import split_and_send_messages
+from utils.tasks import spawn
 
 
 def is_503_error(response_text):
@@ -142,7 +143,7 @@ class RetryView(ui.View):
                         view=self
                     )
                     # Start countdown again
-                    asyncio.create_task(self.start_countdown())
+                    spawn(self.start_countdown())
                 except discord.NotFound:
                     pass
         else:
@@ -153,8 +154,9 @@ class RetryView(ui.View):
                 pass  # Already deleted
             
             # Call history update callback if provided
+            history_entry = None
             if self.update_history_callback:
-                await self.update_history_callback(response_text)
+                history_entry = await self.update_history_callback(response_text)
             
             # Stop typing immediately since we're about to send the response
             await typing_manager.force_stop_immediate(self.original_message.channel, self.original_message.id)
@@ -180,7 +182,8 @@ class RetryView(ui.View):
                     original_message=self.original_message,
                     regenerate_callback=self.retry_callback,
                     all_message_ids=all_ids,
-                    history_key=self.history_key
+                    history_key=self.history_key,
+                    history_entry=history_entry,
                 )
                 await add_reaction_buttons(last_msg)
             
@@ -242,13 +245,14 @@ async def send_response_with_retry(message, response_text, retry_callback, updat
         view.error_message = error_msg
         
         # Start countdown in background
-        asyncio.create_task(view.start_countdown())
+        spawn(view.start_countdown())
         
         return True
     else:
         # Not a 503 error, update history only on success (not for error responses)
+        history_entry = None
         if update_history_callback and not response_text.startswith("❌"):
-            await update_history_callback(response_text)
+            history_entry = await update_history_callback(response_text)
         
         # Stop typing immediately since we're about to send the response
         await typing_manager.force_stop_immediate(message.channel, message.id)
@@ -268,7 +272,8 @@ async def send_response_with_retry(message, response_text, retry_callback, updat
                 original_message=message,
                 regenerate_callback=retry_callback,
                 all_message_ids=all_ids,
-                history_key=history_key
+                history_key=history_key,
+                history_entry=history_entry,
             )
             await add_reaction_buttons(last_msg)
         

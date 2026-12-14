@@ -4,8 +4,12 @@ Uses Discord's built-in channel.typing() context manager with reference
 counting to keep typing active until ALL messages are done.
 """
 import asyncio
+import time
 from collections import defaultdict
+
 import discord
+
+from utils.tasks import spawn
 
 
 class TypingManager:
@@ -64,7 +68,7 @@ class TypingManager:
             
             if len(self._active_messages[channel.id]) == 0:
                 # Signal the typing session to stop (with grace period)
-                asyncio.create_task(self._delayed_stop(channel.id))
+                spawn(self._delayed_stop(channel.id))
     
     async def force_stop_immediate(self, channel: discord.abc.Messageable, message_id: int):
         """Force stop typing immediately for this processor.
@@ -94,7 +98,6 @@ class TypingManager:
         Args:
             channel: Discord channel to keep typing alive for
         """
-        import time
         async with self._locks[channel.id]:
             self._last_keep_alive[channel.id] = time.monotonic()
     
@@ -105,7 +108,6 @@ class TypingManager:
         and message delivery. If a new processor starts or keep_alive is called
         during the grace period, typing continues.
         """
-        import time
         await asyncio.sleep(2.0)
         
         async with self._locks[channel_id]:
@@ -115,7 +117,7 @@ class TypingManager:
                 last_alive = self._last_keep_alive.get(channel_id, 0)
                 if time.monotonic() - last_alive < 2.0:
                     # Something is still happening, schedule another check
-                    asyncio.create_task(self._delayed_stop(channel_id))
+                    spawn(self._delayed_stop(channel_id))
                     return
                 
                 event = self._stop_events.get(channel_id)
@@ -127,7 +129,7 @@ class TypingManager:
         
         Discord's channel.typing() context manager automatically sends typing
         indicators and refreshes them every ~10 seconds until the context exits.
-        We stay in the context and poll the stop event with simple sleeps.
+        We stay in the context until the stop event is set.
         """
         stop_event = self._stop_events.get(channel.id)
         if not stop_event:
@@ -135,10 +137,8 @@ class TypingManager:
         
         try:
             async with channel.typing():
-                # Stay in the typing context until stop_event is set
-                # Simple poll loop — no asyncio.shield or wait_for tricks
-                while not stop_event.is_set():
-                    await asyncio.sleep(0.3)
+                # Stay in the typing context until stop_event is set (no polling)
+                await stop_event.wait()
         except discord.HTTPException:
             pass  # Channel deleted, forbidden, etc.
         except asyncio.CancelledError:
@@ -163,8 +163,8 @@ class TypingManager:
         async with self._locks[channel.id]:
             if len(self._active_messages.get(channel.id, set())) > 0 and channel.id in self._tasks:
                 try:
-                    await channel._state.http.send_typing(channel.id)
-                except Exception:
+                    await channel.typing()  # awaiting Typing sends a single typing request
+                except discord.HTTPException:
                     pass
 
 

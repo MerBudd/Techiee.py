@@ -4,13 +4,19 @@ Router cog - Routes incoming messages to appropriate processor cogs.
 import discord
 from discord.ext import commands
 import asyncio
+import time
+import traceback
+
 import aiohttp
+
+from utils.typing import typing_manager
 
 from utils.config_manager import dynamic_config
 from utils.helpers import clean_discord_message, extract_url, is_youtube_url, is_image_url, extract_media_parts_and_embed_text
 from utils.gemini import tracked_threads, get_settings, has_auto_respond_for_channel
 
 from utils.reply_chain import fetch_reply_chain
+from utils.tasks import spawn
 
 
 async def _optional(coro, default, what):
@@ -31,7 +37,7 @@ class Router(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message):
         """Listen for messages and spawn processing task."""
-        asyncio.create_task(self.route_message(message))
+        spawn(self.route_message(message), name=f"route-{message.id}")
     
     async def route_message(self, message):
         """Route incoming messages to the appropriate processor cog."""
@@ -39,7 +45,6 @@ class Router(commands.Cog):
             # If the message is from us, we may need to refresh typing indicators
             # because Discord clears all typing status when a bot sends a message.
             if message.author == self.bot.user:
-                from utils.typing import typing_manager
                 await typing_manager.refresh_if_active(message.channel)
                 return
 
@@ -59,12 +64,10 @@ class Router(commands.Cog):
 
             # Check if the message is a DM, in tracked channels/threads, mentions the bot, or has pending context for this channel
             if isinstance(message.channel, discord.DMChannel) or message.channel.id in dynamic_config.tracked_channels or message.channel.id in tracked_threads or bot_mentioned or has_context_for_channel:
-                import time as _time
-                _process_start = _time.monotonic()
+                _process_start = time.monotonic()
                 cleaned_text = clean_discord_message(message.content)
                 settings = get_settings(message)
 
-                from utils.typing import typing_manager
                 await typing_manager.start_typing(message.channel, message.id)
                 try:
                     async with aiohttp.ClientSession() as session:
@@ -100,10 +103,9 @@ class Router(commands.Cog):
                     # Safety net: force-stop typing if still active
                     # (Normally, retry.py already stops typing right before sending messages)
                     await typing_manager.force_stop_immediate(message.channel, message.id)
-                    _total_elapsed = _time.monotonic() - _process_start
+                    _total_elapsed = time.monotonic() - _process_start
                     print(f"⏱️ Total processing time for {message.author.name}: {_total_elapsed:.2f}s", flush=True)
         except Exception as e:
-            import traceback
             print(f"🚨 CRITICAL ERROR IN ROUTER.PY: {e}", flush=True)
             traceback.print_exc()
 

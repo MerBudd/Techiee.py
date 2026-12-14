@@ -137,9 +137,16 @@ def is_server_overload_error(error):
     return "503" in error_str or "UNAVAILABLE" in error_str or "OVERLOADED" in error_str
 
 
+def is_internal_server_error(error):
+    """Check if an exception is a 500 INTERNAL error (the docs recommend retrying these)."""
+    if _error_code(error) == 500:
+        return True
+    return "500 INTERNAL" in str(error).upper()
+
+
 def is_transient_error(error):
-    """Check if an exception is a transient error (429 rate limit or 503 server overload)."""
-    return is_rate_limit_error(error) or is_server_overload_error(error)
+    """Check if an exception is transient: 429 rate limit, 503 overload or 500 internal error."""
+    return is_rate_limit_error(error) or is_server_overload_error(error) or is_internal_server_error(error)
 
 
 # --- Request Execution (retries, key rotation, optional hedging) ---
@@ -462,13 +469,19 @@ async def _upload_to_files_api(data, mime_type, display_name=None):
 _file_key_owner = {}
 
 
-def _uploader_key_for(content):
-    """Key index that must serve a request whose newest turn holds Files API parts (else None)."""
-    for part in getattr(content, "parts", None) or []:
-        file_data = getattr(part, "file_data", None)
-        uri = getattr(file_data, "file_uri", None) if file_data else None
-        if uri and uri in _file_key_owner:
-            return _file_key_owner[uri]
+def _uploader_key_for(contents):
+    """Key index that must serve a request holding Files API parts (else None).
+
+    Accepts one Content or a list. Uploads in earlier turns that are still in the request (media
+    TTL) also only work on their uploader's key, so every turn is checked, newest first.
+    """
+    items = contents if isinstance(contents, list) else [contents]
+    for content in reversed(items):
+        for part in getattr(content, "parts", None) or []:
+            file_data = getattr(part, "file_data", None)
+            uri = getattr(file_data, "file_uri", None) if file_data else None
+            if uri and uri in _file_key_owner:
+                return _file_key_owner[uri]
     return None
 
 
@@ -813,7 +826,7 @@ async def _generate_response(contents, settings, user_display_name=None, user_us
 
     full_contents = prune_media_parts_by_ttl(_normalize_contents(contents), settings=settings)
     full_contents = _with_current_time(full_contents)
-    pinned_key = _uploader_key_for(full_contents[-1]) if full_contents else None
+    pinned_key = _uploader_key_for(full_contents) if full_contents else None
 
     async def _call(request_contents):
         return await execute_with_retry(
@@ -841,14 +854,15 @@ async def _generate_response(contents, settings, user_display_name=None, user_us
 
 
 def text_tools():
-    """Tools for normal chat turns: Google Search grounding when enabled."""
+    """Tools for chat turns: native URL context (Gemini reads any link in the conversation itself),
+    plus Google Search grounding when enabled."""
     search_tool = get_google_search_tool()
-    return [search_tool] if search_tool else None
+    return [url_context_tool] + ([search_tool] if search_tool else [])
 
 
 def url_tools():
-    """Tools for website turns: native URL context (Gemini fetches the page), plus search when enabled."""
-    return [url_context_tool] + (text_tools() or [])
+    """Tools for website turns (the same native URL context + optional search as chat turns)."""
+    return text_tools()
 
 
 # --- Public Response Generation Functions ---
