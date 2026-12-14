@@ -50,7 +50,7 @@
 * **Dependency minimums** in `requirements.txt`: `google-genai>=3.9.0`, `discord.py>=2.7.1`, `aiohttp>=3.14`.
 * **Keep-alive web server** now runs as a daemon thread, so it no longer keeps the process running after the bot stops.
 * **Low media resolution for decorative images**: Custom emojis and stickers use Gemini's per-part low media resolution, which cuts their token cost.
-* **Leaner gateway connection**: The bot now requests only the default intents plus message content instead of every intent, so it no longer receives presence and member events it never used.
+* **Leaner gateway connection**: The bot now requests only the intents it uses (default, message content and members) instead of every intent, so it no longer receives presence events it never used.
 * **500 INTERNAL errors are retried** (with key rotation) like 429 and 503 errors.
 * **No-polling typing indicator**: The typing session waits on an event instead of checking every 0.3s, and uses discord.py's public typing API.
 
