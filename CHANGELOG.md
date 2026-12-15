@@ -13,25 +13,25 @@
 
 ### ✨ Added
 
-#### 🤖 AI Core & Model Management
+#### AI Core & Model Management
 * **`xhigh` thinking level** in `/thinking` and `/settings` for Gemini 4 models.
 * **Per-model thinking levels**: Each model has a list of supported levels, and a requested level is mapped to the closest one the model supports (for example `minimal` becomes `low` on Gemini 4, and `xhigh` becomes `high` on Flash-Lite), so switching models never causes API errors.
 * **Clear empty-response messages**: When Gemini returns no text, the bot says why (blocked by safety filters, hit the output limit, or another finish reason).
 * **Optional request hedging** (`request_hedge_delay_seconds`, off by default): if enabled, a slow request is raced against a second request on the next API key and the loser is cancelled.
 * **Request timeout setting** (`request_timeout_seconds`, default 600s).
 
-#### 🛠️ Commands & Administration
+#### Commands & Administration
 * **`/image` options**: `mask`, `resolution` (1K, 2K, 4K), `transparent`, and 3:2, 2:3 and 4:5 aspect ratios. Masks and transparency require Nano Banana 3, and the command explains this when another model is selected.
 * **Regenerate expiry message**: Reacting 🔄 on a reply that is too old to regenerate now explains why instead of doing nothing.
 
-#### 🖼️ Multimodal & Media Processing
+#### Multimodal & Media Processing
 * **Text files as text**: Code, logs and other text files are sent to Gemini as text instead of being uploaded.
 * **Mixed attachments in one request**: Images, videos, audio, PDFs and text files in a single message are processed together, along with any GIFs, emojis or image links in the same message.
 * **Smart MIME detection** from Discord's content type, the server's header and the file extension.
 * **Sticker images**: PNG, APNG and GIF stickers are now sent to Gemini as images (Lottie stickers stay text labels).
 * **Links in normal chat**: The native URL context tool is now on for every chat turn, so Gemini can read links in replies, attachments and YouTube messages too.
 
-#### 🧪 Testing & CI/CD
+#### Testing & CI/CD
 * **Automated test suite** (`tests/`) for configuration, Gemini utilities, key rotation and message processing, plus a GitHub Actions release workflow (`.github/workflows/release.yml`).
 * Expanded the test suite to 78 tests covering media handling, the inline size budget, Files API key pinning, image requests (masks, transparency, multiple outputs), per-model thinking levels, LaTeX currency handling and regenerate expiry.
 
