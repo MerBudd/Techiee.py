@@ -16,14 +16,12 @@ Techiee is an advanced Discord chatbot built on Google's latest Gemini models. I
 
 ## Key Features
 
-- **🖼️ Multimodality**: Send text, images, videos, documents, PDFs, txt files, and Techiee will analyze them all, together.
-- **🌐 Web & YouTube Integration**: Paste a website URL or YouTube link, and Techiee can understand and analyze their contents.
-- **🧠 Reasoning Modes**: Use the `/thinking` command or the `/settings` UI to adjust the AI's reasoning depth.
-- **🎭 Persistent Personas**: Set a custom personality with `/persona` or via `/settings`. Go back to default by running `/persona` or `/persona default`.
+- **🖼️ Multimodality & Integrations**: Send text, images, videos, documents, PDFs, txt files, website URLs, or YouTube links, and Techiee will analyze them all, together.
+- **🧠 Reasoning Modes**: Use `/thinking` or the `/settings` UI to adjust the AI's reasoning depth.
+- **🎭 Persistent Personas**: Set a custom personality with `/persona` or via `/settings`. Go back to default by running `/persona` or `/persona default`, or within `/settings`.
 - **🌍 Chat everywhere**: Techiee will respond to messages in DMs, threads created with /create-thread, tracked channels (see `SETUP.md` and `config.py`) and wherever you @mention Techiee.
 - **🗑️ Interactive Actions**: React with 🗑️ to delete a response or 🔄 to regenerate it.
-- **💬 Memory**: Maintains per-user history for natural conversations.
-- **📚 Context Loading**: Use `/context` or the Load Context button in `/settings` to add other users' messages to your history. Or, reply to a message and Techiee will add the reply chain to its context.
+- **💬 Memory & Context**: Maintains per-user history for natural conversations. Use `/context` or the `/settings` to add other users' messages to your history. Or, reply to a message and Techiee will add the entire reply chain to its context.
 - **🎨 Image Generation**: Generate or edit images with `/image`, using Nano Banana (requires paid API key).
 - **🔍 Google Search Grounding**: Support for real-time web search (requires paid API key, disabled by default).
 - **🔄 Model Selection**: Swap between different Gemini models on the fly using the `/model` command or `/settings` UI.
@@ -36,8 +34,11 @@ Techiee is an advanced Discord chatbot built on Google's latest Gemini models. I
 
 You can tweak all bot settings, including safety filters, model parameters, help text, system prompt and tracked channels, inside the [config.py](config.py) file.
 
-## Commands
 
+## Commands
+<details>
+<summary>Click to expand</summary>
+  
 - `/help`: Shows available commands and bot information.
 - `/thinking <level>`: Sets the AI's reasoning level (minimal, low, medium, high, xhigh; each model uses the closest level it supports).
 - `/context <count> [lasts_for] [include_user] [exclude_user]`: Loads channel messages as context with optional filters. After adding context in non-tracked channels, Techiee will auto-respond without needing @mention.
@@ -51,6 +52,7 @@ You can tweak all bot settings, including safety filters, model parameters, help
 - `/conversation-summary`: Generates an AI summary of your conversation history.
 - `/admin-config`: Opens an interactive admin-only panel to modify global bot settings persistently (Admin only).
 - `/sync`: Syncs slash commands globally (Admin only).
+</details>
 
 ---
 
